@@ -13,7 +13,6 @@
 namespace fc::launcher {
 
 inline constexpr wchar_t kGameExeName[] = L"FC27.exe";
-inline constexpr wchar_t kDefaultGamePath[] = L"C:\\Games\\EA.SPORTS.FC.27-InsaneRamZes\\FC27.exe";
 
 struct Settings {
     std::wstring iniPath;
@@ -33,7 +32,7 @@ bool FileExists(const std::wstring& path);
 std::wstring FullPath(const std::wstring& path);
 std::wstring DirectoryOf(const std::wstring& path);
 
-// Путь из ini, затем <exeDir>\FC27.exe, затем kDefaultGamePath. Пустая строка, если не найден;
+// Путь из ini, затем <exeDir>\FC27.exe. Пустая строка, если не найден;
 // tried получает все проверенные пути.
 std::wstring ResolveGamePath(const Settings& settings, const std::wstring& exeDir, std::vector<std::wstring>& tried);
 

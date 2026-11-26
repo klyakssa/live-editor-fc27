@@ -10,3 +10,4 @@ dist/changes.log
 *.obj
 dist/imgui.ini
 dist/save-folder.txt
+dist/FC27LiveEditor.ini

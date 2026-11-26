@@ -186,7 +186,6 @@ std::wstring ResolveGamePath(const Settings& settings, const std::wstring& exeDi
     std::vector<std::wstring> candidates;
     if (!settings.gamePath.empty()) candidates.push_back(FullPath(settings.gamePath));
     candidates.push_back(exeDir + L"\\" + kGameExeName);
-    candidates.push_back(kDefaultGamePath);
     for (const auto& candidate : candidates) {
         tried.push_back(candidate);
         bool found = FileExists(candidate);
