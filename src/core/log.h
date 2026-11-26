@@ -1,4 +1,4 @@
-// Журналы: диагностический (<имя>.log) и журнал изменений changes.log в формате C#-редактора.
+// Журналы: диагностический (<имя>.log) и журнал изменений changes.log.
 #pragma once
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -24,7 +24,7 @@ const std::wstring& LogDirectory();
 // Диагностическая строка (printf-формат, UTF-8): "2026-11-26 13:00:00.123 [tid] текст".
 void Log(const char* format, ...);
 
-// Строка аудита в changes.log: "<UTC ISO-8601 с 7 знаками>Z <line>", как в C#-редакторе.
+// Строка аудита в changes.log: "<UTC ISO-8601 с 7 знаками>Z <line>".
 void Audit(const std::string& line);
 
 } // namespace fc

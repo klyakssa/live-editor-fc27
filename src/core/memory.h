@@ -1,5 +1,5 @@
-// Внутрипроцессный доступ к памяти игры. Аналог MemorySession из C#-редактора (Core.cs),
-// но DLL работает внутри FC27.exe, поэтому чтение защищено SEH, а запись атомарна.
+// Внутрипроцессный доступ к памяти игры. DLL работает внутри FC27.exe, поэтому чтение защищено SEH,
+// а запись атомарна.
 #pragma once
 #include "log.h"
 
@@ -9,7 +9,7 @@
 
 namespace fc::mem {
 
-// Правило отбора регионов, как MemorySession.Writable в C#:
+// Правило отбора регионов:
 // MEM_COMMIT, без PAGE_GUARD, PAGE_NOCACHE и PAGE_WRITECOMBINE (память загрузки GPU),
 // защита (Protect & 0xFF) == PAGE_READWRITE или PAGE_WRITECOPY.
 bool IsScannable(const MEMORY_BASIC_INFORMATION& info);

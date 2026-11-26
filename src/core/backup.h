@@ -1,4 +1,4 @@
-// Резервные копии сохранений. Порт SaveManager.Backup (Core.cs) с тем же форматом manifest.xml.
+// Резервные копии сохранений карьеры с manifest.xml и проверкой SHA-256.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -7,7 +7,7 @@
 namespace fc::backup {
 
 // Если в overlayDirectory есть save-folder.txt (одна строка, UTF-8) и этот каталог существует — он,
-// иначе %LOCALAPPDATA%\EA SPORTS FC 27 (как в C#-редакторе).
+// иначе %LOCALAPPDATA%\EA SPORTS FC 27.
 std::wstring DefaultGameRoot(const std::wstring& overlayDirectory);
 
 // Копирует settings\CmPlr<цифры>|CmMgrC<цифры> (файл начинается с "FBCHUNKS", >= 300 байт) и fcsetup.ini

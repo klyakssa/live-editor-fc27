@@ -1,4 +1,4 @@
-// Вкладка «Очки навыков»: автопоиск по профилю сборки и ручной поиск с отсевом (как в C#-редакторе),
+// Вкладка «Очки навыков»: автопоиск по профилю сборки и ручной поиск с отсевом,
 // запись с проверкой ожидаемого значения, отмена и удержание. Всё долгое — в фоновом потоке.
 //
 // Замки: поток рендера берёт ImGuiMutex + render mutex, затем g_lock (SkillPointsPage) или только g_lock
@@ -22,9 +22,9 @@
 namespace fc::overlay {
 namespace {
 
-constexpr size_t kMaxListed = 16;          // как в C#: запись открывается при <= 16 кандидатах
+constexpr size_t kMaxListed = 16;          // запись открывается при <= 16 кандидатах
 constexpr int kMinChanges = 2;             // ... и после двух изменений числа в игре
-constexpr int kMaxValue = 9999;            // предел нового значения, как в C# (Number(1, 9999))
+constexpr int kMaxValue = 9999;            // предел нового значения
 constexpr ULONGLONG kHoldPeriodMs = 2000;
 constexpr int32_t kHoldMaxSpend = 200;     // удержание возвращает значение, только если игра уменьшила его не больше чем на столько
 constexpr ULONGLONG kDisplayRefreshMs = 250;

@@ -1,4 +1,4 @@
-// Поиск int32 по значению с отсевом. Порт Scanner.First/Refine и CandidateBlock.Match (Core.cs).
+// Поиск int32 по значению с отсевом.
 #pragma once
 #include "memory.h"
 
@@ -9,7 +9,7 @@
 
 namespace fc::scan {
 
-constexpr size_t kChunk = 65536;          // размер блока чтения, как в C#
+constexpr size_t kChunk = 65536;          // размер блока чтения
 constexpr size_t kStep = 4;               // int32, выравнивание 4
 
 // Маска совпадений хранится в одной из трёх форм:

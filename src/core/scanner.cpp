@@ -80,7 +80,7 @@ private:
     uint64_t masks_ = 0;
 };
 
-// "12 345 678", как формат N0 в C#.
+// "12 345 678".
 std::string Group(uint64_t value)
 {
     std::string digits = std::to_string(value), out;
