@@ -144,6 +144,10 @@ void UiRender()
                     PlaystylesPage();
                     ImGui::EndTabItem();
                 }
+                if (ImGui::BeginTabItem("Тренер")) {
+                    CoachPage();
+                    ImGui::EndTabItem();
+                }
                 ImGui::EndTabBar();
             }
         }

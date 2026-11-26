@@ -1,5 +1,6 @@
 // Тесты ядра: память, поиск, исключения, резервные копии, версия. Код возврата = число провалов.
 #include "../src/core/backup.h"
+#include "../src/core/coachfavor.h"
 #include "../src/core/memory.h"
 #include "../src/core/scanner.h"
 #include "../src/core/skillpoints.h"
@@ -718,6 +719,64 @@ void TestBackup()
     Check("Temp dir cleaned", !fs::exists(temp));
 }
 
+// Блок поддержки тренера: разбор раскладки и подъём до максимума записью по 4 байта.
+void TestCoachFavor()
+{
+    uint8_t* page = Alloc(kPage);
+    uint8_t* b = page + 0x100;
+    const int id = 31399;
+    auto put32 = [&](size_t at, int32_t v) { memcpy(b + at, &v, 4); };
+    auto put16 = [&](size_t at, int16_t v) { memcpy(b + at, &v, 2); };
+    const int scale[4] = {115, 185, 245, 300};
+    for (int i = 0; i < 4; ++i) { put32(cf::kClubScale + i * 4, scale[i]); put32(cf::kNationalScale + i * 4, scale[i]); }
+    put16(cf::kClubFavor, 200);
+    put16(cf::kNationalFavor, -1);
+    b[cf::kClubStatus] = 2;
+    b[cf::kNationalStatus] = 0xFF;
+    b[0x86] = 0x5A;
+    b[0x87] = 0xC3;
+    put32(cf::kPlayerId, id);
+
+    cf::State s;
+    Check("Coach: block parsed", cf::Parse(b, id, s) && s.club == 200 && s.clubStatus == 2 && s.national == -1 && !s.InNational());
+    Check("Coach: other player rejected", !cf::Parse(b, id + 1, s));
+    put32(cf::kClubScale + 8, 400);
+    Check("Coach: broken scale rejected", !cf::Parse(b, id, s));
+    put32(cf::kClubScale + 8, 245);
+
+    cf::Block block;
+    block.address = U(b);
+    block.allocationBase = U(page);
+    block.state.playerId = id;
+    std::vector<std::string> changes;
+    std::string error = cf::Raise(block, changes);
+    int16_t club, national;
+    memcpy(&club, b + cf::kClubFavor, 2);
+    memcpy(&national, b + cf::kNationalFavor, 2);
+    Check("Coach: club raised, national untouched", error.empty() && club == 300 && b[cf::kClubStatus] == 3 && national == -1 &&
+          b[cf::kNationalStatus] == 0xFF && changes.size() == 2, error);
+    Check("Coach: neighbour bytes kept", b[0x86] == 0x5A && b[0x87] == 0xC3);
+    Check("Coach: at maximum", block.state.AtMaximum() && block.state.club == 300);
+
+    put16(cf::kNationalFavor, 150);
+    b[cf::kNationalStatus] = 1;
+    put16(cf::kClubFavor, 290);
+    b[cf::kClubStatus] = 4;                       // статус выше стартового не понижается
+    changes.clear();
+    error = cf::Raise(block, changes);
+    memcpy(&club, b + cf::kClubFavor, 2);
+    memcpy(&national, b + cf::kNationalFavor, 2);
+    Check("Coach: national raised too", error.empty() && national == 300 && b[cf::kNationalStatus] == 3 && club == 300 &&
+          b[cf::kClubStatus] == 4 && changes.size() == 3, error);
+    changes.clear();
+    Check("Coach: nothing to raise", cf::Raise(block, changes).empty() && changes.empty());
+
+    put32(cf::kPlayerId, id + 5);
+    changes.clear();
+    Check("Coach: moved block refused", !cf::Raise(block, changes).empty() && changes.empty() && !cf::Refresh(block));
+    VirtualFree(page, 0, MEM_RELEASE);
+}
+
 void TestVersion()
 {
     std::string version = sp::GameVersion();
@@ -741,6 +800,7 @@ int main()
     TestScanner();
     TestScannerMasks();
     TestBackup();
+    TestCoachFavor();
     TestVersion();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail;

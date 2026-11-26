@@ -51,6 +51,13 @@ void PlaystylesShutdown();    // как SkillPointsShutdown
 void PlaystylesResume();      // как SkillPointsResume
 void PlaystylesProcessExit(); // как SkillPointsProcessExit // DLL_PROCESS_DETACH при выходе процесса: под loader lock, только освободить std::thread без join
 
+// --- page_coach.cpp ---
+void CoachPage();             // вкладка «Тренер»: поддержка тренеров клуба и сборной
+void CoachTick();             // каждый кадр целевого swapchain: удержание максимума
+void CoachShutdown();         // как SkillPointsShutdown
+void CoachResume();           // как SkillPointsResume
+void CoachProcessExit();      // как SkillPointsProcessExit
+
 // --- добавлено оболочкой оверлея ---
 // dllmain.cpp: запрос выгрузки (End). Ставит g_unloading и будит поток InitThread.
 void RequestUnload();

@@ -34,7 +34,7 @@ try {
     # (cl /Fo<каталог>\ кладёт <имя>.obj), поэтому устаревшие .obj в каталогах сборки не попадают в link.
     $core = @('src\core\log.cpp', 'src\core\memory.cpp', 'src\core\scanner.cpp', 'src\core\backup.cpp',
               'src\core\private_new.cpp', 'src\core\skillpoints.cpp', 'src\core\gamedb.cpp',
-              'src\core\playstyles.cpp')
+              'src\core\playstyles.cpp', 'src\core\coachfavor.cpp')
     $imgui = @('third_party\imgui\imgui.cpp', 'third_party\imgui\imgui_draw.cpp', 'third_party\imgui\imgui_tables.cpp',
                'third_party\imgui\imgui_widgets.cpp', 'third_party\imgui\backends\imgui_impl_win32.cpp',
                'third_party\imgui\backends\imgui_impl_dx12.cpp')
