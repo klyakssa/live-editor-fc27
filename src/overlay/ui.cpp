@@ -1,4 +1,4 @@
-// Окно оверлея: шрифты, тема (как в C#-редакторе: тёмная с зелёным акцентом), вкладки и подвал.
+// Окно оверлея: шрифты, тема (тёмная с зелёным акцентом), вкладки и подвал.
 #include "overlay.h"
 #include "../core/skillpoints.h"
 
@@ -10,6 +10,7 @@ namespace fc::overlay {
 namespace {
 
 std::atomic<bool> g_visible{false};
+bool g_fullscreen = true;               // по умолчанию меню на весь экран; кнопка в подвале переключает
 
 ImVec4 Rgb(int r, int g, int b, float a = 1.0f) { return ImVec4(r / 255.0f, g / 255.0f, b / 255.0f, a); }
 
@@ -30,7 +31,7 @@ void SetupStyle()
     s.WindowBorderSize = 1.0f;
     s.FrameBorderSize = 1.0f;
 
-    // Палитра C#-редактора: фон 16,23,34; панель 24,34,49; текст 230,236,244; акцент 102,227,172.
+    // Палитра: фон 16,23,34; панель 24,34,49; текст 230,236,244; акцент 102,227,172.
     const ImVec4 bg = Rgb(16, 23, 34, 0.96f), panel = Rgb(24, 34, 49), field = Rgb(25, 35, 49);
     const ImVec4 border = Rgb(57, 72, 91), hover = Rgb(36, 50, 68), ink = Rgb(230, 236, 244), muted = Rgb(140, 154, 173);
     const ImVec4 accent = Rgb(102, 227, 172), accentDim = Rgb(46, 120, 92), accentMid = Rgb(70, 170, 128);
@@ -114,11 +115,23 @@ void UiSetupFonts()
 
 void UiRender()
 {
-    ImGui::SetNextWindowPos(ImVec2(40, 40), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(560, 460), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(360, 240), ImVec2(FLT_MAX, FLT_MAX));
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
+    const bool fullscreen = g_fullscreen;
+    if (fullscreen) {
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(viewport->WorkPos, ImGuiCond_Always);
+        ImGui::SetNextWindowSize(viewport->WorkSize, ImGuiCond_Always);
+        flags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    } else {
+        ImGui::SetNextWindowPos(ImVec2(40, 40), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(560, 460), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(360, 240), ImVec2(FLT_MAX, FLT_MAX));
+    }
     bool open = true;
-    if (ImGui::Begin("FC 27 Live Editor", &open, ImGuiWindowFlags_NoCollapse)) {
+    const bool begun = ImGui::Begin("FC 27 Live Editor", &open, flags);
+    if (fullscreen) ImGui::PopStyleVar();
+    if (begun) {
         const ImGuiStyle& style = ImGui::GetStyle();
         const float footer = ImGui::GetTextLineHeight() + style.ItemSpacing.y * 2 + 1.0f;
         if (ImGui::BeginChild("content", ImVec2(0, -footer))) {
@@ -137,6 +150,8 @@ void UiRender()
         ImGui::EndChild();
 
         ImGui::Separator();
+        if (ImGui::SmallButton(fullscreen ? "Окном" : "Во весь экран")) g_fullscreen = !fullscreen;
+        ImGui::SameLine();
         const char* hint = "Insert — показать/скрыть · End — выключить";
         const std::string& version = VersionLine();
         const float left = ImGui::GetCursorPosX();
