@@ -26,8 +26,11 @@ jobs:
       - name: Core tests
         shell: powershell
         run: |
-          & .\dist\core_tests.exe
-          if ($LASTEXITCODE -ne 0) { throw "core_tests: $LASTEXITCODE failed" }
+          $output = & .\dist\core_tests.exe 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { $_ }
+          $output | Where-Object { "$_" -like 'FAIL *' } | ForEach-Object { Write-Output "::error title=core_tests::$_" }
+          if ($code -ne 0) { throw "core_tests: $code failed" }
 
       - name: Package
         id: package

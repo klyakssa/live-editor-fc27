@@ -1,0 +1,29 @@
+name: CI
+
+# Сборка и тесты ядра на каждый пуш в main и на pull request. Упавшие проверки выводятся аннотациями.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build
+        shell: powershell
+        run: ./build.ps1
+
+      - name: Core tests
+        shell: powershell
+        run: |
+          $output = & .\dist\core_tests.exe 2>&1
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { $_ }
+          $output | Where-Object { "$_" -like 'FAIL *' } | ForEach-Object { Write-Output "::error title=core_tests::$_" }
+          if ($code -ne 0) { throw "core_tests: $code failed" }
