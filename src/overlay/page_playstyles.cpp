@@ -20,14 +20,15 @@ constexpr int kMaxBits = 32;
 constexpr ULONGLONG kHoldPeriodMs = 3000;
 
 // Подписи битов. Подтверждённые в FC 27 — без вопроса; остальные — подсказки из перечисления
-// Live Editor для FC 24/25 (в FC 27 порядок частично другой: бит 21 оказался «Резвостью»).
+// Live Editor для FC 24/25 (в FC 27 порядок частично другой: 21 — «Резвость», 25 — «Скороход»,
+// 28 — «Борьба», 29 — «Напор»; подтверждено в игре).
 const char* const kHint1[30] = {
     "Прицельный удар (Finesse Shot)", "? Chip Shot", "? Power Shot", "Стандарты (Dead Ball)", "? Power Header",
     "? Incisive Pass", "? Pinged Pass", "? Long Ball Pass", "? Tiki Taka", "? Whipped Pass",
     "? Jockey", "? Block", "? Intercept", "? Anticipate", "? Slide Tackle",
     "? Bruiser", "? Technical", "? Rapid", "? Flair", "? First Touch",
     "? Trickster", "Резвость", "? Quick Step", "? Relentless", "? Trivela",
-    "? Acrobatic", "? Long Throw", "? Aerial", "? GK Far Throw", "? GK Footwork"};
+    "Скороход", "? Long Throw", "? Aerial", "Борьба", "Напор"};
 const char* const kHint2[17] = {
     "? GK Cross Claimer", "? GK Rush Out", "? GK Far Reach", "? GK Quick Reflexes", "? скрытая: CPU Long Shot Taker",
     "? скрытая: CPU Early Crosser", "? скрытая: Solid Player", "? скрытая: Team Player", "? скрытая: One Club Player",
