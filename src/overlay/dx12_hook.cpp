@@ -153,10 +153,20 @@ bool WaitFence(UINT64 value)
 }
 bool WaitGpuIdle() { return WaitFence(g.fenceValue); }
 
+// Меню, которое больше не будет нарисовано или не получает ввод, скрывается: иначе сабкласс WndProc глотал бы
+// ввод игры за пустым экраном, а Insert приходилось бы нажимать дважды.
+void HideMenu(const char* why)
+{
+    if (!UiVisible()) return;
+    UiToggle();
+    Log("Меню скрыто: %s", why);
+}
+
 void Disable(const char* why, HRESULT hr)
 {
     if (!g_disabled.exchange(true))
         Log("Отрисовка оверлея отключена: %s (HRESULT 0x%08lX)", why, static_cast<unsigned long>(hr));
+    HideMenu("отрисовка отключена");
 }
 
 // ---- DIRECT-очереди -------------------------------------------------------------------------------
@@ -675,6 +685,7 @@ void DrawFrame(IDXGISwapChain3* sc3, ID3D12CommandQueue* queue)
     if (FAILED(hr = queue->Signal(g.fence, ++g.fenceValue))) { Disable("Signal", hr); return; }
     g.slotFence[slot] = g.fenceValue;
     ++g.renderCount;
+    InputBlockMenuDrawn();   // меню на экране: блокировка ввода игры продолжается
     if (!g.loggedFrameVisible) {
         g.loggedFrameVisible = true;
         Log("Кадр с открытым меню отрисован (буфер %u, слот %u)", index, slot);
@@ -743,6 +754,9 @@ void Render(IDXGISwapChain* swapchain)
     // g_renderMutex в ResizeBuffers.
     if (detachInput) InputDetach();
     if (attachInput && !g_unloading) InputAttach(attachInput);
+    // Окно потеряно (смена swapchain без нового сабкласса, WM_NCDESTROY): Insert и End больше не дойдут до меню.
+    if (!g_unloading && UiVisible() && !InputWindowActive()) HideMenu("окно игры не перехвачено");
+    InputBlockFrame();
 }
 
 void SafeRender(IDXGISwapChain* swapchain)
@@ -752,9 +766,11 @@ void SafeRender(IDXGISwapChain* swapchain)
     } catch (const std::exception& e) {
         Log("Исключение в Present: %s", e.what());
         g_disabled = true;
+        HideMenu("исключение в Present");
     } catch (...) {
         Log("Неизвестное исключение в Present");
         g_disabled = true;
+        HideMenu("исключение в Present");
     }
 }
 
@@ -907,7 +923,7 @@ bool Install(HookEntry& e)
     Log("Хук %s: ячейка vtable не записывается (ошибка %lu), пробуем MinHook", e.name, GetLastError());
     if (!g_minhookReady) {
         const MH_STATUS s = MH_Initialize();
-        g_minhookReady = s == MH_OK;
+        g_minhookReady = s == MH_OK || s == MH_ERROR_ALREADY_INITIALIZED;   // MinHook уже поднят блокировкой ввода
         if (!g_minhookReady) { Log("MH_Initialize: %s", MH_StatusToString(s)); return false; }
     }
     void* trampoline = nullptr;

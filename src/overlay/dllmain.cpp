@@ -19,6 +19,7 @@ std::atomic<bool> g_unloading{false};
 namespace {
 
 std::atomic<HANDLE> g_unloadEvent{nullptr};
+constexpr DWORD kInputRescanMs = 2000;
 
 std::wstring MainExePath()
 {
@@ -135,9 +136,13 @@ DWORD WINAPI InitThread(LPVOID)
         SkillPointsResume();
         PlaystylesResume();
         if (Dx12HookInstall()) {
-            WaitForSingleObject(g_unloadEvent.load(), INFINITE);
+            InputBlockEnable();
+            // Пока оверлей включён, раз в kInputRescanMs подхватываются модули ввода, которые игра загрузила позже
+            // (dinput8.dll, xinput*.dll); если нового нет, это несколько GetModuleHandleW.
+            while (WaitForSingleObject(g_unloadEvent.load(), kInputRescanMs) == WAIT_TIMEOUT) InputBlockEnable();
             Log("Выключение по запросу (End)");
             g_unloading = true;
+            InputBlockDisable();     // ввод игре возвращается сразу, до долгого снятия DX12
             Dx12HookRemove();        // хуки сняты, потоки вышли из Present, ресурсы ImGui/D3D12 и WndProc освобождены
             SkillPointsShutdown();   // только теперь: ни один Present не внутри UiRender
             PlaystylesShutdown();

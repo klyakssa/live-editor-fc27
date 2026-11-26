@@ -25,6 +25,9 @@ bool Dx12Ready();
 // клавиатуры уходят в ImGui и не доходят до игры, курсор показывается (ImGui рисует свой курсор).
 void InputAttach(HWND window);
 void InputDetach();
+// Окно, ввод которого сейчас перехвачен (nullptr — ни одного: Insert/End не работают, меню не получает ввод).
+HWND InputActiveWindow();
+inline bool InputWindowActive() { return InputActiveWindow() != nullptr; }
 
 // --- ui.cpp ---
 bool UiVisible();
@@ -53,5 +56,27 @@ void PlaystylesProcessExit(); // как SkillPointsProcessExit // DLL_PROCESS_DE
 void RequestUnload();
 // dx12_hook.cpp: один замок на все вызовы ImGui (WndProc игрового окна и кадр в Present).
 std::mutex& ImGuiMutex();
+
+// --- input_block.cpp ---
+// Пока меню открыто, игра не получает ввод и в обход WndProc: DirectInput8 (GetDeviceState/GetDeviceData),
+// XInput (GetState/GetStateEx/GetKeystroke), GetAsyncKeyState/GetKeyState/GetKeyboardState, сырой ввод
+// (GetRawInputData/GetRawInputBuffer), SetCursorPos и ClipCursor. Вызовы из нашей DLL и из user32.dll не трогаются.
+// Хуки MinHook создаются один раз и не удаляются (DLL закреплена); только поток InitThread.
+// Блокировка действует, только пока меню «живое» (InputMenuLive): видно, окно перехвачено и кадр с меню был
+// не дольше 500 мс назад. Иначе (ошибка отрисовки, потеря окна) игра получает ввод как обычно.
+void InputBlockEnable();    // после Dx12HookInstall и периодически: подхватывает модули ввода, загруженные позже
+void InputBlockDisable();   // при End, до Dx12HookRemove: MH_DisableHook, обработчики становятся прозрачными
+// Перед открытием меню (поток окна): запомнить клавиши и кнопки мыши, зажатые сейчас, и ограничение курсора.
+// При открытом меню игра получает только их отпускания (иначе они «залипнут»); отпускания клавиш, нажатых уже
+// в меню, ей не отдаются.
+void InputBlockMenuOpening();
+void InputBlockMenuClosed();   // после закрытия меню Insert: вернуть игре ограничение курсора
+void InputBlockMenuDrawn();    // DrawFrame: кадр с меню отрисован
+void InputBlockFrame();        // каждый Present: закрытие меню другим путём (крестик, ошибка) тоже возвращает курсор
+bool InputMenuLive();
+// WndProc: отдать ли игре сообщение об отпускании vk (клавиша/кнопка была зажата при открытии; отдаётся один раз).
+bool InputTakeHeldRelease(UINT vk);
+// WM_INPUT несёт такое отпускание: сообщение игре отдаётся и при открытом меню (остальное в нём обнуляет хук).
+bool InputRawHasRelease(LPARAM rawInput);
 
 } // namespace fc::overlay

@@ -25,9 +25,26 @@ Subclass g_windows[kMaxWindows];
 std::atomic<HWND> g_active{nullptr};   // окно, ввод которого сейчас обрабатывает оверлей
 std::atomic<int> g_inWndProc{0};
 constexpr DWORD kDetachWaitMs = 2000;
+// Нажатия клавиш и кнопок мыши, переданные ImGui за сеанс меню (в лог при закрытии Insert; проверяет тест).
+std::atomic<long> g_imguiKeys{0};
+std::atomic<long> g_imguiButtons{0};
 
 bool IsMouse(UINT m) { return m >= WM_MOUSEFIRST && m <= WM_MOUSELAST; }
 bool IsKeyboard(UINT m) { return m >= WM_KEYFIRST && m <= WM_KEYLAST; }
+
+// Виртуальный код физической кнопки для сообщения об отпускании кнопки мыши (иначе 0). Сообщения логические, а
+// снимок зажатых кнопок (GetAsyncKeyState) физический: при SwapMouseButton левая и правая меняются местами.
+UINT MouseUpButton(UINT m, WPARAM wp)
+{
+    const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+    switch (m) {
+    case WM_LBUTTONUP: return swapped ? VK_RBUTTON : VK_LBUTTON;
+    case WM_RBUTTONUP: return swapped ? VK_LBUTTON : VK_RBUTTON;
+    case WM_MBUTTONUP: return VK_MBUTTON;
+    case WM_XBUTTONUP: return GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2;
+    default: return 0;
+    }
+}
 
 LRESULT CALLBACK HookWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
@@ -76,8 +93,17 @@ LRESULT Handle(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, WNDPROC original)
     const bool keyDown = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
     const bool repeat = (lp & (1 << 30)) != 0;
     if (keyDown && !repeat && wp == VK_INSERT) {
+        if (!UiVisible()) InputBlockMenuOpening();   // до UiToggle: блокировка начинается вместе с показом меню
         UiToggle();
-        if (UiVisible()) ClipCursor(nullptr);
+        if (UiVisible()) {
+            ClipCursor(nullptr);
+            g_imguiKeys = 0;
+            g_imguiButtons = 0;
+        } else {
+            InputBlockMenuClosed();
+            Log("Меню закрыто: в ImGui передано нажатий клавиш %ld, кнопок мыши %ld", g_imguiKeys.load(),
+                g_imguiButtons.load());
+        }
         ResetImGuiInput();
         return 0;
     }
@@ -93,19 +119,33 @@ LRESULT Handle(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, WNDPROC original)
             return visible ? 0 : CallWindowProcW(original, hwnd, msg, wp, lp);
         }
     }
-    if (!UiVisible()) return CallWindowProcW(original, hwnd, msg, wp, lp);
+    // Меню скрыто или не рисуется (ошибка отрисовки): ввод — игре, как и в хуках input_block.cpp.
+    if (!InputMenuLive()) return CallWindowProcW(original, hwnd, msg, wp, lp);
 
     LRESULT imgui = 0;
     {
         std::lock_guard<std::mutex> lock(ImGuiMutex());
-        if (ImGui::GetCurrentContext() && !g_unloading) imgui = ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp);
+        if (ImGui::GetCurrentContext() && !g_unloading) {
+            imgui = ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp);
+            if (keyDown) ++g_imguiKeys;
+            if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN)
+                ++g_imguiButtons;
+        }
     }
     if (msg == WM_SETCURSOR && imgui) return TRUE;
-    if (msg == WM_INPUT) return DefWindowProcW(hwnd, msg, wp, lp);   // сырой ввод игре не отдаём
-    if (IsMouse(msg)) return 0;
+    // Сырой ввод игре не отдаём, кроме отпусканий (иначе «залипнут» клавиши, нажатые до открытия меню):
+    // движение и нажатия в таком сообщении обнуляет хук GetRawInputData (input_block.cpp).
+    if (msg == WM_INPUT)
+        return InputRawHasRelease(lp) ? CallWindowProcW(original, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
+    // Отпускания клавиш и кнопок, зажатых до открытия меню, игре отдаём, чтобы они у неё не «залипали».
+    // Отпускания того, что нажато уже в меню (ввод чисел, Enter, Esc), игра не видит: на них она могла бы сработать.
+    if (IsMouse(msg)) {
+        const UINT button = MouseUpButton(msg, wp);
+        return button && InputTakeHeldRelease(button) ? CallWindowProcW(original, hwnd, msg, wp, lp) : 0;
+    }
     if (IsKeyboard(msg)) {
-        // Отпускания клавиш игре отдаём, чтобы у неё не «залипали» клавиши, нажатые до открытия меню.
-        if (msg == WM_KEYUP || msg == WM_SYSKEYUP) return CallWindowProcW(original, hwnd, msg, wp, lp);
+        if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
+            return InputTakeHeldRelease(static_cast<UINT>(wp)) ? CallWindowProcW(original, hwnd, msg, wp, lp) : 0;
         if (msg == WM_SYSKEYDOWN && wp == VK_F4) return CallWindowProcW(original, hwnd, msg, wp, lp);   // Alt+F4
         return 0;
     }
@@ -209,5 +249,7 @@ void InputAttach(HWND window)
 }
 
 void InputDetach() { DetachActive(); }
+
+HWND InputActiveWindow() { return g_active.load(); }
 
 } // namespace fc::overlay
