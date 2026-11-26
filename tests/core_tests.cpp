@@ -41,6 +41,9 @@ int32_t RandomInt()
 {
     uint32_t v = 0;
     BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&v), sizeof(v), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    // Системный генератор держит выданные байты в своём буфере в памяти процесса: без XOR значение иногда
+    // совпадало с этой копией, и поиск находил лишнее совпадение. После XOR буфер его не содержит.
+    v ^= 0xA5C3E1F7u;
     return static_cast<int32_t>((v & 0x3FFFFFFF) | 0x10000000);   // ненулевое, "редкое" значение
 }
 
