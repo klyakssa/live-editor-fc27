@@ -18,6 +18,17 @@
 
 namespace fc::sp {
 
+// Кривая уровней архетипа во владельце (загрузчик 147BC1CE8: таблицы cm_level_curve / cm_level_curve_progress):
+// eastl::vector по +0x2E8 (begin) и +0x2F0 (end), элементы по 0x20 байт: +0x00 i8 level, +0x04 i32 xprequired
+// (накопительный порог), +0x08 i32 apearned (очки за достижение уровня). Последний элемент — максимальный уровень.
+// AddXP 147E95E64 прибавляет XP к +0x7DC (запись +0x0C) и обрезает по последнему порогу, затем CheckLevelUp 147E7EF44
+// выбирает самый высокий уровень с xprequired <= XP и вызывает SetLevel 147E7F268: сумма apearned за пройденные
+// уровни идёт и в mAvailableAPs, и в mTotalGainedAPs, затем пишется байт уровня. Уровня, которого нет в кривой,
+// быть не должно: GetProgress 147E86600 индексирует кривую результатом поиска уровня без проверки на -1.
+constexpr uintptr_t kOwnerCurveBegin = 0x2E8, kOwnerCurveEnd = 0x2F0;
+constexpr size_t kCurveEntrySize = 0x20;
+constexpr uintptr_t kRecordLevel = 0x01, kRecordXP = 0x0C, kRecordTotalAPs = 0x14;
+
 constexpr uintptr_t kOwnerToRecord = 0x7D0;
 constexpr uintptr_t kRecordAvailableAPs = 0x10;
 constexpr size_t kRecordSize = 0x30;
@@ -38,7 +49,8 @@ inline bool UserPointer(uint64_t p) { return p >= 0x10000 && p < 0x00007FFFFFFF0
 // Проверка правдоподобия полей. Не доказывает, что это запись, — только отсекает мусор.
 inline bool PlausibleRecord(const ArchetypeRecord& r, uintptr_t recordAddress)
 {
-    if (r.id > 63 || r.level < 1 || r.level > 100) return false;
+    // Уровень — знаковый байт (игра читает его movsx); кривая уровней может быть длиннее 100.
+    if (r.id > 63 || r.level < 1 || r.level > 127) return false;
     if (r.boostDuration < 0 || r.boostDuration > 10000000) return false;
     if (!std::isfinite(r.boostPercent) || r.boostPercent < 0.0f || r.boostPercent > 1000.0f) return false;
     if (r.xp < 0 || r.xp > 1000000000) return false;

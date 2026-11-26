@@ -4,9 +4,18 @@
 // Замки: поток рендера берёт ImGuiMutex + render mutex, затем g_lock (SkillPointsPage) или только g_lock
 // (SkillPointsTick, try_lock). Фоновый поток берёт только g_lock. Никто не ждёт фоновый поток (join),
 // удерживая g_lock: SkillPointsShutdown и SkillPointsTick забирают std::thread под замком, а join делают без него.
+//
+// Автовключение: удержание очков, найденных автопоиском, и его значение сохраняются в overlay-settings.ini
+// (skillpoints.*); удержание адресов из ручного поиска живёт только до закрытия игры. Если адресов нет (новый
+// запуск игры, другая карьера, End и повторное включение), SkillPointsTick сам запускает автопоиск, как только
+// загружена карьера с созданным игроком, и снова включает удержание. После «Найти очки» оно тоже включается само.
+// Сохранённое удержание снимают только пользователь (галочка, «Не включать автоматически») и «Отменить запись».
+// Повторы автопоиска идут с растущей паузой, после 6 неудач подряд автовключение в этом сеансе сдаётся.
 #include "overlay.h"
+#include "settings.h"
 #include "../core/backup.h"
 #include "../core/memory.h"
+#include "../core/playstyles.h"
 #include "../core/scanner.h"
 #include "../core/skillpoints.h"
 
@@ -16,6 +25,7 @@
 #include <cstdio>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -24,7 +34,8 @@ namespace {
 
 constexpr size_t kMaxListed = 16;          // запись открывается при <= 16 кандидатах
 constexpr int kMinChanges = 2;             // ... и после двух изменений числа в игре
-constexpr int kMaxValue = 9999;            // предел нового значения
+constexpr int kMaxValue = 9999;            // предел нового значения в поле ввода
+constexpr int kMaxHeldValue = 1000000;     // предел удерживаемого значения (как в проверке записи): игра может начислить больше 9999
 constexpr ULONGLONG kHoldPeriodMs = 2000;
 constexpr int32_t kHoldMaxSpend = 200;     // удержание возвращает значение, только если игра уменьшила его не больше чем на столько
 constexpr ULONGLONG kDisplayRefreshMs = 250;
@@ -70,6 +81,20 @@ ULONGLONG g_lastHold = 0;
 std::string g_version;
 long long g_processStartTicks = 0;
 
+constexpr ULONGLONG kNoCareerWaitMs = 10000;
+const char* const kHoldKey = "skillpoints.hold";
+const char* const kValueKey = "skillpoints.value";
+settings::Retry g_retry;                   // под g_lock: когда снова пробовать автовключение
+ULONGLONG g_holdSince = 0;                 // под g_lock: когда включено удержание (счётчик неудач обнуляется через минуту)
+constexpr ULONGLONG kHoldStableMs = 60000;
+
+// Уровень архетипа (только для адреса из автопоиска).
+sp::Archetype g_arch;
+std::string g_archError;
+ULONGLONG g_archReadAt = 0;
+int g_targetLevel = 0;
+bool g_xpOnly = false;
+
 void SetMessage(const std::string& text, bool error)
 {
     g_message = text;
@@ -90,6 +115,8 @@ void StopHold(const char* reason)
     if (!g_hold) return;
     g_hold = false;
     Audit("SKILLPOINTS_HOLD_OFF PID=" + std::to_string(GetCurrentProcessId()) + " REASON=" + reason);
+    // Решение пользователя запоминается; остальные причины (другая карьера, выгрузка, новый поиск) — нет.
+    if (std::string_view(reason) == "user" || std::string_view(reason) == "undo") settings::SetBool(kHoldKey, false);
 }
 
 long long ProcessStartTicks()
@@ -230,27 +257,88 @@ void JobRefine(int32_t value)
     SetMessage(text, false);
 }
 
-void JobAuto()
+
+// automatic — автовключение из SkillPointsTick: пока карьера не загружена, полный поиск не запускается,
+// а неудача не показывается как ошибка.
+bool JobStartHold(int32_t value, bool fromAuto = false);
+
+// automatic — автовключение из SkillPointsTick: пока карьера не загружена, полный поиск не запускается,
+// неудача не показывается как ошибка, а история записей и бэкап этого сеанса сохраняются.
+void JobAuto(bool automatic)
 {
+    if (automatic && ps::CreatedPlayerId() == 0) return;   // карьера не загружена: SkillPointsTick повторит через 10 с
     sp::AutoResult r = sp::AutoFind();
-    std::lock_guard<std::mutex> guard(g_lock);
-    g_autoReason = r.reason;
-    if (!r.supported || r.locations.empty()) { SetMessage(r.reason, !r.supported); return; }
-    ResetTargets("auto");
-    g_haveScan = false;
-    g_targetsFromAuto = true;
-    for (const auto& loc : r.locations) {
-        Target t;
-        t.address = loc.address;
-        t.allocationBase = loc.allocationBase;
-        t.known = r.value;
-        t.role = loc.role;
-        t.selected = true;
-        g_targets.push_back(t);
+    int32_t holdValue = -1;
+    {
+        std::lock_guard<std::mutex> guard(g_lock);
+        const ULONGLONG now = GetTickCount64();
+        if (automatic && (!r.supported || r.locations.empty())) {
+            g_retry.Failed(now);
+            g_autoReason = (g_retry.GaveUp() ? "Автовключение остановлено до перезапуска: " : "Автовключение: ") + r.reason;
+            return;
+        }
+        g_autoReason = r.reason;
+        if (!r.supported || r.locations.empty()) {
+            g_retry.Wait(now, kNoCareerWaitMs);   // сразу после ручной неудачи автопоиск не повторяется
+            SetMessage(r.reason, !r.supported);
+            return;
+        }
+        if (automatic) {
+            StopHold("auto");
+            g_targets.clear();
+            // История записей относится к прежним данным (другая карьера могла занять тот же адрес): «Отменить» не должна
+            // вписать в новые данные чужое исходное значение. Бэкап сохранений этого сеанса остаётся.
+            g_history.clear();
+        } else {
+            ResetTargets("auto");
+            g_retry.Reset();
+        }
+        g_haveScan = false;
+        g_targetsFromAuto = true;
+        g_archReadAt = 0;
+        g_targetLevel = 0;
+        for (const auto& loc : r.locations) {
+            Target t;
+            t.address = loc.address;
+            t.allocationBase = loc.allocationBase;
+            t.known = r.value;
+            t.role = loc.role;
+            t.selected = true;
+            g_targets.push_back(t);
+        }
+        char text[200];
+        snprintf(text, sizeof(text), "Очки найдены: %d. Введите новое значение и нажмите «Применить».", r.value);
+        SetMessage(text, false);
+        if (settings::GetBool(kHoldKey) && !g_shutdown) {
+            int saved = settings::GetInt(kValueKey, -1);
+            if (saved >= 0 && saved <= kMaxHeldValue) {
+                // Игра начислила больше, чем держали (уровни после последнего сохранения): держим новое число, не меньшее.
+                holdValue = std::max<int32_t>(saved, r.value);
+                g_newValue = std::min<int32_t>(holdValue, kMaxValue);
+            } else {
+                settings::SetBool(kHoldKey, false);
+                SetMessage("Сохранённое значение удержания не распознано — автовключение отключено. Включите удержание заново.", true);
+            }
+        }
     }
-    char text[200];
-    snprintf(text, sizeof(text), "Очки найдены: %d. Введите новое значение и нажмите «Применить».", r.value);
-    SetMessage(text, false);
+    if (holdValue < 0) return;
+    Log("skillpoints: автовключение удержания %d", holdValue);
+    bool ok = false;
+    try {
+        ok = JobStartHold(holdValue, true);    // сам берёт g_lock; бэкап перед первой записью
+    } catch (const std::exception& e) {
+        std::lock_guard<std::mutex> guard(g_lock);
+        SetMessage(std::string("Удержание не включено: ") + e.what(), true);
+    }
+    if (!ok && automatic) {
+        // Не удалось (бэкап занят, число изменилось): адреса сбрасываются, автовключение повторит позже.
+        std::lock_guard<std::mutex> guard(g_lock);
+        if (!g_hold && settings::GetBool(kHoldKey)) {
+            g_targets.clear();
+            g_targetsFromAuto = false;
+            g_retry.Failed(GetTickCount64());
+        }
+    }
 }
 
 // Запись нового значения во все выбранные адреса. Каждая запись: ожидаемое значение -> новое -> перечитывание.
@@ -293,6 +381,7 @@ void JobApply(int32_t replacement)
         // Удержание включено: дальше держим только что записанное значение, а не прежнее.
         Audit("SKILLPOINTS_HOLD_VALUE PID=" + std::to_string(GetCurrentProcessId()) + " " + std::to_string(g_holdValue) + ">" + std::to_string(replacement));
         g_holdValue = replacement;
+        if (g_targetsFromAuto) settings::SetInt(kValueKey, replacement);
     }
     if (g_haveScan) g_scan.value = replacement;   // следующий отсев начинается с записанного числа
     char text[200];
@@ -314,6 +403,7 @@ void JobUndo()
     std::vector<Edit> batch = g_history.back();
     g_history.pop_back();
     StopHold("undo");
+    settings::SetBool(kHoldKey, false);    // отмена записи — тоже решение пользователя: само удержание не вернётся
     int restored = 0;
     std::string failed;
     for (const auto& e : batch) {
@@ -359,6 +449,13 @@ void HoldTick()
     std::vector<Edit> fresh;
     for (auto& t : g_targets) {
         if (!t.selected) continue;
+        // Адрес из автопоиска: владелец записи должен быть жив, даже если число совпадает (карьеру выгрузили,
+        // а освобождённая память ещё хранит то же значение).
+        if (g_targetsFromAuto && !sp::RecordAlive(t.address, t.allocationBase)) {
+            StopHold("record-gone");
+            SetMessage("Удержание остановлено: данные развития больше не на месте (карьера выгружена или загружена другая).", !settings::GetBool(kHoldKey));
+            break;
+        }
         int32_t current = 0;
         if (!mem::ReadInt32Checked(t.address, t.allocationBase, current)) {
             StopHold("unreadable");
@@ -366,6 +463,20 @@ void HoldTick()
             break;
         }
         if (current == g_holdValue) { t.known = current; continue; }
+        if (current > t.known && g_targetsFromAuto) {
+            // Игра начислила очки (новый уровень): если запись архетипа на месте, держим новое, большее число.
+            sp::Archetype a;
+            if (sp::ReadArchetype(t.address, t.allocationBase, a).empty() && a.availableAPs == current) {
+                Audit("SKILLPOINTS_HOLD_VALUE PID=" + std::to_string(GetCurrentProcessId()) + " " + std::to_string(g_holdValue) + ">" +
+                      std::to_string(current) + " REASON=GAME_GRANT");
+                g_holdValue = current;
+                t.known = current;
+                t.shownAt = 0;
+                g_archReadAt = 0;
+                settings::SetInt(kValueKey, current);
+                continue;
+            }
+        }
         const int64_t low = static_cast<int64_t>(t.known) - kHoldMaxSpend;
         if (current < 0 || current < low || current > t.known) {
             StopHold("mismatch");
@@ -390,14 +501,29 @@ void HoldTick()
         }
     }
     if (!fresh.empty()) g_history.push_back(fresh);
+    if (g_hold && g_holdSince != 0 && now - g_holdSince >= kHoldStableMs) {
+        g_retry.Succeeded();                   // удержание проработало минуту: прошлые неудачи не в счёт
+        g_holdSince = 0;
+    }
+    // Удержание из автопоиска запомнено, но данные по адресу сменились (другая карьера): адреса сбрасываются,
+    // и автовключение найдёт очки заново — с растущей паузой, чтобы повторяющаяся потеря не крутилась без конца.
+    if (!g_hold && g_targetsFromAuto && settings::GetBool(kHoldKey)) {
+        g_targets.clear();
+        g_targetsFromAuto = false;
+        g_retry.Failed(now);
+        g_autoReason = g_retry.GaveUp() ? "Автовключение остановлено до перезапуска: данные несколько раз подряд сменились."
+                                        : "Автовключение: данные карьеры сменились, ищу очки заново.";
+    }
 }
 
-void JobStartHold(int32_t value)
+bool JobStartHold(int32_t value, bool fromAuto)
 {
     std::wstring folder = EnsureBackup("Перед удержанием очков навыков (оверлей)");
     std::string backupName = Narrow(backup::FolderName(folder));
     std::lock_guard<std::mutex> guard(g_lock);
-    if (g_shutdown) return;
+    if (g_shutdown) return false;
+    // Автовключение могли отменить («Не включать автоматически»), пока делался бэкап: не включаем и ключ не трогаем.
+    if (fromAuto && !settings::GetBool(kHoldKey)) return true;
     // Каждый выбранный адрес должен сейчас содержать последнее подтверждённое значение.
     size_t selected = 0;
     for (auto& t : g_targets) {
@@ -407,17 +533,17 @@ void JobStartHold(int32_t value)
         t.shownAt = 0;
         if (!mem::ReadInt32Checked(t.address, t.allocationBase, current)) {
             SetMessage("Удержание не включено: адрес " + Hex(t.address) + " недоступен. Найдите очки заново.", true);
-            return;
+            return false;
         }
         if (current != t.known) {
             char text[320];
             snprintf(text, sizeof(text), "Удержание не включено: по адресу %llX сейчас %d, ожидалось %d. Введите актуальное число и выполните отсев или автопоиск заново.",
                      static_cast<unsigned long long>(t.address), current, t.known);
             SetMessage(text, true);
-            return;
+            return false;
         }
     }
-    if (selected == 0) { SetMessage("Удержание не включено: не выбран ни один адрес.", true); return; }
+    if (selected == 0) { SetMessage("Удержание не включено: не выбран ни один адрес.", true); return false; }
     for (const auto& t : g_targets) {
         if (!t.selected) continue;
         char line[256];
@@ -428,10 +554,55 @@ void JobStartHold(int32_t value)
     g_holdValue = value;
     g_lastHold = 0;
     g_hold = true;
+    g_holdSince = GetTickCount64();
+    // Запоминается только удержание из автопоиска: адреса ручного поиска после перезапуска не найти.
+    if (g_targetsFromAuto) settings::SetMany({{kValueKey, std::to_string(value)}, {kHoldKey, "1"}});
+    else settings::SetBool(kHoldKey, false);
     char line[120];
     snprintf(line, sizeof(line), "SKILLPOINTS_HOLD_ON PID=%lu VALUE=%d", GetCurrentProcessId(), value);
     Audit(line);
     SetMessage("Удержание включено: значение " + std::to_string(value) + " возвращается каждые 2 секунды.", false);
+    return true;
+}
+
+// Подъём уровня архетипа. Бэкап — до замка; запись — под g_lock, чтобы удержание очков видело её сразу.
+void JobRaiseLevel(int target, bool xpOnly)
+{
+    std::wstring folder = EnsureBackup("Перед изменением уровня архетипа (оверлей)");
+    std::string backupName = Narrow(backup::FolderName(folder));
+    std::lock_guard<std::mutex> guard(g_lock);
+    if (g_shutdown || g_targets.empty() || !g_targetsFromAuto) return;
+    Target& t = g_targets.front();
+    sp::Archetype a;
+    std::string error = sp::ReadArchetype(t.address, t.allocationBase, a);
+    std::vector<std::string> changes;
+    const int levelBefore = a.level, apsBefore = a.availableAPs;
+    int gained = 0;
+    if (error.empty()) error = sp::RaiseLevel(a, target, xpOnly, true, changes, gained);
+    std::string line = "ARCHETYPE_LEVEL PID=" + std::to_string(GetCurrentProcessId()) + " ADDRESS=" + Hex(a.record ? a.record : t.address) +
+                       " TARGET=" + std::to_string(target) + (xpOnly ? " XP_ONLY=1" : "");
+    for (const auto& c : changes) line += " " + c;
+    line += " BACKUP=" + backupName + (error.empty() ? " RESULT=OK" : " RESULT=ERROR");
+    if (!changes.empty() || !error.empty()) Audit(line);
+    g_archReadAt = 0;
+    t.shownAt = 0;
+    if (!error.empty()) { SetMessage("Уровень не изменён: " + error, true); return; }
+    g_arch = a;
+    // Начисленные очки: адрес и удержание должны ждать новое число, иначе удержание примет его за чужие данные.
+    if (gained > 0) {
+        if (t.known == apsBefore) t.known = apsBefore + gained;
+        if (g_hold) {
+            Audit("SKILLPOINTS_HOLD_VALUE PID=" + std::to_string(GetCurrentProcessId()) + " " + std::to_string(g_holdValue) + ">" +
+                  std::to_string(g_holdValue + gained) + " REASON=LEVEL");
+            g_holdValue += gained;
+            settings::SetInt(kValueKey, g_holdValue);
+        }
+    }
+    if (xpOnly)
+        SetMessage("XP поднят до порога уровня " + std::to_string(target) + ". Уровень и очки игра начислит сама после следующего матча.", false);
+    else
+        SetMessage("Уровень " + std::to_string(levelBefore) + " → " + std::to_string(target) + ", начислено очков: " + std::to_string(gained) +
+                       ". Переоткройте экран развития.", false);
 }
 
 // --- Отрисовка -----------------------------------------------------------------------------------
@@ -483,6 +654,53 @@ void DrawTargets(bool busy)
     }
 }
 
+// Блок «Уровень архетипа»: текущий уровень и XP по кривой из памяти игры, подъём до выбранного уровня.
+void DrawLevel(bool busy)
+{
+    ImGui::SeparatorText("Уровень архетипа");
+    const ULONGLONG now = GetTickCount64();
+    if (g_archReadAt == 0 || now - g_archReadAt >= kDisplayRefreshMs) {
+        g_archReadAt = now;
+        const Target& t = g_targets.front();
+        sp::Archetype a;
+        g_archError = sp::ReadArchetype(t.address, t.allocationBase, a);
+        if (g_archError.empty()) g_arch = std::move(a);
+    }
+    if (!g_archError.empty()) { HelpText(g_archError.c_str()); return; }
+    const sp::Archetype& a = g_arch;
+    const int maxLevel = a.MaxLevel();
+    const sp::LevelEntry* next = a.Entry(a.level + 1);
+    if (next)
+        ImGui::Text("Уровень %d из %d · XP %d · до уровня %d: %d XP", a.level, maxLevel, a.xp, next->level, std::max(0, next->xpRequired - a.xp));
+    else
+        ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.5f, 1.0f), "Уровень %d — максимальный · XP %d", a.level, a.xp);
+    if (a.level >= maxLevel) return;
+    if (g_targetLevel <= a.level || g_targetLevel > maxLevel) g_targetLevel = std::min(a.level + 1, maxLevel);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.5f);
+    ImGui::InputInt("Новый уровень", &g_targetLevel);
+    if (g_targetLevel <= a.level) g_targetLevel = a.level + 1;
+    if (g_targetLevel > maxLevel) g_targetLevel = maxLevel;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Макс.")) g_targetLevel = maxLevel;
+    const int gain = a.APsTo(g_targetLevel);
+    ImGui::BeginDisabled(busy);
+    if (ImGui::Button("Поднять уровень")) {
+        const int target = g_targetLevel;
+        const bool xpOnly = g_xpOnly;
+        RunInBackground([target, xpOnly] { JobRaiseLevel(target, xpOnly); });
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::Checkbox("Только XP", &g_xpOnly);
+    if (g_xpOnly)
+        HelpText("Пишется только XP до порога уровня. После следующего матча игра сама поднимет уровень, начислит очки за "
+                 "уровни и обновит атрибуты (матч может добавить ещё XP сверху).");
+    else
+        HelpText(("Сразу: XP до порога, +" + std::to_string(gain) + " очков навыков за пройденные уровни (столько же, сколько дала бы игра), "
+                  "затем уровень. Пересчёт атрибутов, который игра делает при обычном повышении, при этом не запускается; "
+                  "если важна полная точность, выберите «Только XP».").c_str());
+}
+
 bool CanWrite()
 {
     if (g_targets.empty()) return false;
@@ -512,13 +730,35 @@ void SkillPointsPage()
     // Автопоиск
     ImGui::SeparatorText("Автопоиск");
     ImGui::BeginDisabled(busy);
-    if (ImGui::Button("Найти очки")) RunInBackground([] { JobAuto(); });
+    if (ImGui::Button("Найти очки")) RunInBackground([] { JobAuto(false); });
     ImGui::EndDisabled();
     if (!g_autoReason.empty()) { ImGui::SameLine(); HelpText(g_autoReason.c_str()); }
+    if (settings::GetBool(kHoldKey)) {
+        char text[240];
+        if (g_hold)
+            snprintf(text, sizeof(text), "Запомнено: удержание %d включится само при следующем запуске после загрузки карьеры.", g_holdValue);
+        else if (g_retry.GaveUp())
+            snprintf(text, sizeof(text), "Автовключение удержания %d остановлено до перезапуска игры (см. причину выше). «Найти очки» включит его снова.",
+                     settings::GetInt(kValueKey, 0));
+        else if (g_targets.empty() && !g_haveScan)
+            snprintf(text, sizeof(text), "Автовключение: жду загрузки карьеры игрока, затем очки найдутся и удержание %d включится само.",
+                     settings::GetInt(kValueKey, 0));
+        else
+            snprintf(text, sizeof(text), "Запомнено удержание %d: включится само при следующем запуске после загрузки карьеры.", settings::GetInt(kValueKey, 0));
+        HelpText(text);
+        if (!g_hold) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Не включать автоматически")) {
+                settings::SetBool(kHoldKey, false);
+                g_autoReason.clear();
+                SetMessage("Автовключение удержания очков отменено.", false);
+            }
+        }
+    }
 
     // Ручной поиск
     ImGui::SeparatorText("Ручной поиск");
-    ImGui::SetNextItemWidth(140);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.5f);
     ImGui::InputInt("Текущее число очков", &g_searchValue);
     if (g_searchValue < 0) g_searchValue = 0;
     if (g_searchValue > 1000000) g_searchValue = 1000000;
@@ -557,7 +797,7 @@ void SkillPointsPage()
         DrawTargets(busy);
         if (!g_targetsFromAuto && g_scan.changes < kMinChanges)
             HelpText("Запись откроется после двух изменений числа в игре и отсева до 16 совпадений.");
-        ImGui::SetNextItemWidth(140);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.5f);
         ImGui::InputInt("Новое значение", &g_newValue);
         if (g_newValue < 0) g_newValue = 0;
         if (g_newValue > kMaxValue) g_newValue = kMaxValue;
@@ -584,6 +824,7 @@ void SkillPointsPage()
         }
         ImGui::EndDisabled();
         if (g_hold) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.5f, 1.0f), "держится %d", g_holdValue); }
+        if (g_targetsFromAuto) DrawLevel(busy);
     }
 
     // Состояние
@@ -612,6 +853,13 @@ void SkillPointsTick()
         // а ждём его выхода уже без замка: так std::thread почти всегда не joinable.
         if (g_worker.joinable() && !g_busy.load()) finished = std::move(g_worker);
         if (g_hold) HoldTick();
+        // Автовключение: адресов нет (новый запуск, другая карьера), а удержание запомнено.
+        // Пауза ставится заранее: если задача упадёт с исключением, повтор будет не раньше чем через 10 с.
+        const ULONGLONG now = GetTickCount64();
+        if (!g_hold && g_targets.empty() && !g_haveScan && g_retry.Due(now) && settings::GetBool(kHoldKey)) {
+            g_retry.Wait(now, kNoCareerWaitMs);
+            RunInBackground([] { JobAuto(true); });
+        }
     }
     if (finished.joinable()) finished.join();
 }
@@ -628,6 +876,12 @@ void SkillPointsShutdown()
     if (worker.joinable()) worker.join();   // поток сам берёт g_lock, поэтому ждём без него
     std::lock_guard<std::mutex> guard(g_lock);
     StopHold("unload");
+    // После повторного включения (End, затем лаунчер) запомненное удержание должно найтись и включиться само.
+    if (g_targetsFromAuto && settings::GetBool(kHoldKey)) {
+        g_targets.clear();
+        g_targetsFromAuto = false;
+    }
+    g_retry.Reset();
 }
 
 void SkillPointsResume()

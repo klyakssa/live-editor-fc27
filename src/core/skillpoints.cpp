@@ -251,4 +251,207 @@ AutoResult AutoFind()
     return result;
 }
 
+// --- Уровень и XP архетипа ------------------------------------------------------------------------
+
+const LevelEntry* Archetype::Entry(int lvl) const
+{
+    for (const auto& e : curve)
+        if (e.level == lvl) return &e;
+    return nullptr;
+}
+
+int Archetype::APsTo(int target) const
+{
+    int sum = 0;
+    for (const auto& e : curve)
+        if (e.level > level && e.level <= target) sum += e.apEarned;
+    return sum;
+}
+
+namespace {
+
+// mov rax,[rbx+0x2F0] ; mov ecx,[rax-0x1C] ; add [rbx+0x7DC],r8d — AddXP: конец кривой и обрезка XP по последнему порогу.
+const uint8_t kGuardAddXP[] = {0x48, 0x8B, 0x83, 0xF0, 0x02, 0x00, 0x00, 0x8B, 0x48, 0xE4, 0x44, 0x01, 0x83, 0xDC, 0x07, 0x00, 0x00};
+// mov [rbx+0x7D1],dil — SetLevel пишет байт уровня.
+const uint8_t kGuardSetLevel[] = {0x40, 0x88, 0xBB, 0xD1, 0x07, 0x00, 0x00};
+// mov ecx,[rbx+0x7DC] — CheckLevelUp сравнивает накопленный XP с порогами (cmp [rdx-0x1C],ecx у 147E7EF6E).
+const uint8_t kGuardCheckLevel[] = {0x8B, 0x8B, 0xDC, 0x07, 0x00, 0x00};
+const uint8_t kGuardCheckCmp[] = {0x39, 0x4A, 0xE4};
+// lea r9,[rbx+0x2E0] — загрузка кривой во владельца (+0x2E0 номер кривой, +0x2E8/+0x2F0 вектор).
+const uint8_t kGuardCurveLoad[] = {0x4C, 0x8D, 0x8B, 0xE0, 0x02, 0x00, 0x00};
+
+bool CheckLevelGuards(uintptr_t image, std::string& why)
+{
+    const CodeGuard guards[] = {
+        {0x7E95EEA, kGuardAddXP, sizeof(kGuardAddXP), "начисление XP"},
+        {0x7E7F2DF, kGuardSetLevel, sizeof(kGuardSetLevel), "запись уровня"},
+        {0x7E7EF64, kGuardCheckLevel, sizeof(kGuardCheckLevel), "проверка уровня"},
+        {0x7E7EF6E, kGuardCheckCmp, sizeof(kGuardCheckCmp), "порог уровня"},
+        {0x7E928D1, kGuardCurveLoad, sizeof(kGuardCurveLoad), "кривая уровней"},
+    };
+    for (const auto& g : guards) {
+        uint8_t buf[32] = {};
+        if (mem::SafeRead(image + g.rva, buf, g.size) != g.size || std::memcmp(buf, g.bytes, g.size) != 0) {
+            why = std::string("код игры не совпал с профилем (") + g.what + ")";
+            return false;
+        }
+    }
+    return true;
+}
+
+int32_t I32At(const uint8_t* p, size_t at)
+{
+    int32_t v;
+    std::memcpy(&v, p + at, 4);
+    return v;
+}
+
+// Обе vtable владельца, правдоподобие полей, тот же AllocationBase и запись целиком внутри региона.
+// nullptr — запись жива (rec заполнена), иначе причина.
+const char* CheckRecord(uintptr_t image, uintptr_t record, uintptr_t allocationBase, ArchetypeRecord& rec)
+{
+    const uintptr_t owner = record - kOwnerToRecord;
+    uint64_t vt0 = 0, vt1 = 0;
+    if (mem::SafeRead(owner, &vt0, 8) != 8 || mem::SafeRead(owner + 0x10, &vt1, 8) != 8 ||
+        vt0 != image + kOwnerVtableRva || vt1 != image + kOwnerSecondVtableRva)
+        return "Запись прогресса больше не на месте. Найдите очки заново.";
+    uint8_t raw[kRecordSize];
+    if (mem::SafeRead(record, raw, sizeof(raw)) != sizeof(raw)) return "Запись прогресса недоступна.";
+    rec = ReadRecord(raw);
+    if (!PlausibleRecord(rec, record)) return "Запись прогресса изменилась. Найдите очки заново.";
+    MEMORY_BASIC_INFORMATION info;
+    if (VirtualQuery(reinterpret_cast<void*>(record), &info, sizeof(info)) != sizeof(info) || !mem::IsScannable(info) ||
+        reinterpret_cast<uintptr_t>(info.AllocationBase) != allocationBase ||
+        record + kRecordSize > reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize)
+        return "Память записи прогресса переехала. Найдите очки заново.";
+    return nullptr;
+}
+
+} // namespace
+
+std::string ReadArchetype(uintptr_t availableAPsAddress, uintptr_t allocationBase, Archetype& out)
+{
+    const std::string version = GameVersion();
+    if (version != kSupportedVersion) return "Уровень архетипа рассчитан на FC27.exe " + std::string(kSupportedVersion) + ", запущена " + version + ".";
+    const uintptr_t image = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    std::string why;
+    if (!CheckGuards(image, why) || !CheckLevelGuards(image, why)) return "Правка уровня отключена: " + why + ".";
+    if (availableAPsAddress < kOwnerToRecord + kRecordAvailableAPs + 0x10000) return "Неверный адрес записи.";
+    const uintptr_t record = availableAPsAddress - kRecordAvailableAPs, owner = record - kOwnerToRecord;
+    ArchetypeRecord rec;
+    if (const char* bad = CheckRecord(image, record, allocationBase, rec)) return bad;
+
+    uint64_t begin = 0, end = 0;
+    if (mem::SafeRead(owner + kOwnerCurveBegin, &begin, 8) != 8 || mem::SafeRead(owner + kOwnerCurveEnd, &end, 8) != 8 ||
+        !UserPointer(begin) || !UserPointer(end) || end <= begin || (end - begin) % kCurveEntrySize != 0 || (begin & 7) != 0)
+        return "Кривая уровней не загружена. Откройте экран развития и повторите.";
+    const size_t count = static_cast<size_t>((end - begin) / kCurveEntrySize);
+    if (count < 2 || count > 200) return "Кривая уровней не распознана (" + std::to_string(count) + " уровней).";
+    std::vector<uint8_t> entries(count * kCurveEntrySize);
+    if (mem::SafeRead(static_cast<uintptr_t>(begin), entries.data(), entries.size()) != entries.size()) return "Кривая уровней недоступна.";
+
+    Archetype a;
+    a.record = record;
+    a.allocationBase = allocationBase;
+    a.id = rec.id;
+    a.level = static_cast<int8_t>(rec.level);
+    a.xp = rec.xp;
+    a.availableAPs = rec.availableAPs;
+    a.totalGainedAPs = rec.totalGainedAPs;
+    for (size_t i = 0; i < count; ++i) {
+        const uint8_t* e = entries.data() + i * kCurveEntrySize;
+        LevelEntry le;
+        le.level = static_cast<int8_t>(e[0]);
+        le.xpRequired = I32At(e, 4);
+        le.apEarned = I32At(e, 8);
+        // Уровни подряд по возрастанию, пороги не убывают, очки за уровень в разумных пределах.
+        if (le.level < 0 || le.level > 127 || (i > 0 && le.level != a.curve.back().level + 1)) return "Кривая уровней не распознана (порядок уровней).";
+        if (le.xpRequired < 0 || (i > 0 && le.xpRequired < a.curve.back().xpRequired)) return "Кривая уровней не распознана (пороги XP).";
+        if (le.apEarned < 0 || le.apEarned > 10000) return "Кривая уровней не распознана (очки за уровень).";
+        a.curve.push_back(le);
+    }
+    if (!a.Entry(a.level)) return "Текущий уровень " + std::to_string(a.level) + " не найден в кривой.";
+    out = std::move(a);
+    return {};
+}
+
+bool RecordAlive(uintptr_t availableAPsAddress, uintptr_t allocationBase)
+{
+    if (GameVersion() != kSupportedVersion || availableAPsAddress < kOwnerToRecord + kRecordAvailableAPs + 0x10000) return false;
+    const uintptr_t image = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    ArchetypeRecord rec;
+    return CheckRecord(image, availableAPsAddress - kRecordAvailableAPs, allocationBase, rec) == nullptr;
+}
+
+std::string RaiseLevel(Archetype& a, int target, bool xpOnly, bool grantAPs, std::vector<std::string>& changes, int& granted)
+{
+    granted = 0;
+    Archetype now;
+    std::string error = ReadArchetype(a.record + kRecordAvailableAPs, a.allocationBase, now);
+    if (!error.empty()) return error;
+    a = now;
+    const LevelEntry* entry = a.Entry(target);
+    if (!entry) return "Уровня " + std::to_string(target) + " нет в кривой (до " + std::to_string(a.MaxLevel()) + ").";
+    if (target <= a.level) return "Уровень можно только поднять: сейчас " + std::to_string(a.level) + ".";
+
+    // Все проверки — до первой записи.
+    const int64_t gained = (!xpOnly && grantAPs) ? a.APsTo(target) : 0;
+    if (static_cast<int64_t>(a.totalGainedAPs) + gained > 10000000 || static_cast<int64_t>(a.availableAPs) + gained > 1000000)
+        return "Слишком много очков навыков для записи.";
+    uint8_t head[4];
+    if (!xpOnly && (mem::SafeRead(a.record, head, 4) != 4 || static_cast<int8_t>(head[kRecordLevel]) != a.level))
+        return "Уровень изменился во время записи.";
+
+    auto write = [&](uintptr_t offset, int32_t before, int32_t after, const std::string& name) -> bool {
+        if (before == after) return true;
+        mem::WriteResult w = mem::GuardedWriteInt32(a.record + offset, a.allocationBase, before, after);
+        if (w != mem::WriteResult::Ok) {
+            error = name + ": " + mem::Describe(w);
+            return false;
+        }
+        changes.push_back(name + "=" + std::to_string(before) + ">" + std::to_string(after));
+        return true;
+    };
+    // Откат уже записанных очков, если следующая запись не удалась (снова с проверкой ожидаемого значения).
+    auto undo = [&](uintptr_t offset, int32_t written, int32_t original, const std::string& name) {
+        mem::WriteResult w = mem::GuardedWriteInt32(a.record + offset, a.allocationBase, written, original);
+        changes.push_back(name + "_ROLLBACK=" + std::to_string(written) + ">" + std::to_string(original) + (w == mem::WriteResult::Ok ? "" : ":FAILED"));
+    };
+
+    // 1. XP до порога целевого уровня (игра сама никогда не уменьшает XP, поэтому только вверх).
+    if (a.xp < entry->xpRequired && !write(kRecordXP, a.xp, entry->xpRequired, "XP")) return error;
+    if (!xpOnly) {
+        // 2. Очки за пройденные уровни — как в SetLevel: сначала все полученные, потом свободные.
+        const int32_t total = a.totalGainedAPs + static_cast<int32_t>(gained), avail = a.availableAPs + static_cast<int32_t>(gained);
+        bool totalDone = false, availDone = false;
+        if (gained > 0) {
+            if (!write(kRecordTotalAPs, a.totalGainedAPs, total, "TOTAL_APS")) return error;
+            totalDone = true;
+            if (!write(kRecordAvailableAPs, a.availableAPs, avail, "APS")) {
+                undo(kRecordTotalAPs, total, a.totalGainedAPs, "TOTAL_APS");
+                return error;
+            }
+            availDone = true;
+        }
+        // 3. Байт уровня — последним, когда XP уже не ниже порога. Пишется 4-байтовое слово записи
+        //    (номер архетипа, уровень, уровень сброса, специализация) с заменой одного байта.
+        int32_t before, after;
+        std::memcpy(&before, head, 4);
+        head[kRecordLevel] = static_cast<uint8_t>(target);
+        std::memcpy(&after, head, 4);
+        mem::WriteResult w = mem::GuardedWriteInt32(a.record, a.allocationBase, before, after);
+        if (w != mem::WriteResult::Ok) {
+            error = std::string("LEVEL: ") + mem::Describe(w);
+            if (availDone) undo(kRecordAvailableAPs, avail, a.availableAPs, "APS");
+            if (totalDone) undo(kRecordTotalAPs, total, a.totalGainedAPs, "TOTAL_APS");
+            return error;
+        }
+        changes.push_back("LEVEL=" + std::to_string(a.level) + ">" + std::to_string(target));
+        granted = static_cast<int>(gained);
+    }
+    Archetype fresh;
+    if (ReadArchetype(a.record + kRecordAvailableAPs, a.allocationBase, fresh).empty()) a = fresh;
+    return {};
+}
+
 } // namespace fc::sp

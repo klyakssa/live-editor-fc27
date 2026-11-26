@@ -131,4 +131,14 @@ std::string Session::Apply(Player& p, const Masks& want) const
     }
 }
 
+int CreatedPlayerId()
+{
+    try {
+        std::vector<int> ids = Session::Open()->CreatedPlayers();
+        return ids.empty() ? 0 : ids.front();
+    } catch (...) {
+        return 0;
+    }
+}
+
 } // namespace fc::ps

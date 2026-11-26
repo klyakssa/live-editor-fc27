@@ -1,12 +1,20 @@
 // Вкладка «Стили игры»: обычные и «плюс»-стили созданного игрока карьеры, применение, возврат исходных
 // и удержание после матчей (игра пересобирает маски после каждого матча и дня).
+//
+// Автовключение: включённое удержание и выбранные маски сохраняются в overlay-settings.ini (playstyles.*).
+// После следующего запуска PlaystylesTick сам находит того же созданного игрока, как только карьера загружена,
+// и снова держит сохранённые маски; после «Найти игрока» — тоже. Сохранённое удержание снимает только пользователь
+// (галочка, «Вернуть исходные», «Не включать автоматически»). Если в загруженной карьере другой созданный игрок,
+// сохранённые маски не пишутся. Неудачные попытки повторяются с растущей паузой, после 6 подряд — до перезапуска.
 #include "overlay.h"
+#include "settings.h"
 #include "../core/backup.h"
 #include "../core/memory.h"
 #include "../core/playstyles.h"
 
 #include "imgui.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <mutex>
@@ -18,6 +26,7 @@ namespace {
 
 constexpr int kMaxBits = 32;
 constexpr ULONGLONG kHoldPeriodMs = 3000;
+constexpr ULONGLONG kAutoWaitMs = 10000;   // автовключение: проверка «карьера загружена» раз в 10 с
 
 // Подписи битов в FC 27 (русский интерфейс игры), подтверждены в игре.
 // TRAIT2: биты 4 и 5 — вратарские «Широкий охват» и «Отражение»; остальные — неподтверждённые подсказки с «?».
@@ -49,6 +58,8 @@ std::thread g_backupThread;
 bool g_backupRunning = false, g_backupDone = false, g_applyAfterBackup = false;
 std::wstring g_backupFolder;
 bool g_stopped = false;
+settings::Retry g_retry;
+bool g_autoApply = false;                   // отложенное применение запланировано автовключением, а не кнопкой
 
 void SetMessage(const std::string& text, bool error)
 {
@@ -124,6 +135,24 @@ void RequestApply()
     });
 }
 
+// Игрок только что прочитан (g_player): если удержание запомнено для него же, держим сохранённые маски. Под g_lock.
+bool ResumeSavedHold()
+{
+    if (g_hold || !settings::GetBool("playstyles.hold")) return false;
+    const int saved = settings::GetInt("playstyles.player", 0);
+    if (saved != 0 && saved != g_player.id) return false;
+    g_want.trait1 = settings::GetInt("playstyles.trait1", g_player.masks.trait1);
+    g_want.trait2 = settings::GetInt("playstyles.trait2", g_player.masks.trait2);
+    g_want.icon1 = settings::GetInt("playstyles.icon1", g_player.masks.icon1);
+    g_want.icon2 = settings::GetInt("playstyles.icon2", g_player.masks.icon2);
+    g_hold = true;
+    g_lastHold = 0;
+    AuditMasks("PLAYSTYLES_HOLD_ON", g_player.masks, g_want, " AUTO=1");
+    SetMessage("Удержание стилей включено само (запомнено с прошлого раза).", false);
+    if (!g_backupDone) { RequestApply(); g_autoApply = true; }
+    return true;
+}
+
 void FindPlayer()
 {
     try {
@@ -134,8 +163,10 @@ void FindPlayer()
         g_player = g_session->Read(ids.front());
         g_havePlayer = true;
         g_original = g_player.masks;
-        g_want = g_player.masks;
+        if (!g_hold) g_want = g_player.masks;   // при включённом удержании выбранные стили не сбрасываются
+        g_retry.Reset();
         SetMessage("Игрок найден. Отметьте стили и нажмите «Применить».", false);
+        ResumeSavedHold();
     } catch (const std::exception& e) {
         g_session.reset();
         g_havePlayer = false;
@@ -148,6 +179,56 @@ void StopHold(const char* reason)
     if (!g_hold) return;
     g_hold = false;
     Audit("PLAYSTYLES_HOLD_OFF PID=" + std::to_string(GetCurrentProcessId()) + " REASON=" + reason);
+}
+
+// Пользователь выключил удержание: при следующем запуске оно само не включится.
+void ForgetHold() { settings::SetBool("playstyles.hold", false); }
+
+// Удержание включено: запомнить игрока и маски, которые держим.
+void RememberHold()
+{
+    settings::SetMany({{"playstyles.player", std::to_string(g_player.id)},
+                       {"playstyles.trait1", std::to_string(g_want.trait1)},
+                       {"playstyles.trait2", std::to_string(g_want.trait2)},
+                       {"playstyles.icon1", std::to_string(g_want.icon1)},
+                       {"playstyles.icon2", std::to_string(g_want.icon2)},
+                       {"playstyles.hold", "1"}});
+}
+
+// Автовключение из PlaystylesTick: тихий поиск того же игрока и удержание сохранённых масок.
+void AutoResume()
+{
+    const ULONGLONG now = GetTickCount64();
+    g_retry.Wait(now, kAutoWaitMs);
+    const int saved = settings::GetInt("playstyles.player", 0);
+    std::vector<int> ids;
+    try {
+        if (!g_session) g_session = ps::Session::Open();
+        ids = g_session->CreatedPlayers();
+    } catch (const std::exception&) {
+        g_session.reset();                     // база ещё не загружена: проверим через 10 с
+        return;
+    }
+    if (ids.empty()) return;                   // карьера не загружена
+    if (saved != 0 && std::find(ids.begin(), ids.end(), saved) == ids.end()) {
+        // Загружена карьера с другим созданным игроком: чужие маски не пишем (проверка дешёвая — без увеличения паузы).
+        SetMessage("Сохранённые стили относятся к игроку " + std::to_string(saved) + ", а в этой карьере игрок " + std::to_string(ids.front()) +
+                       ". Автовключение пропущено: нажмите «Найти игрока» и включите удержание вручную.", false);
+        return;
+    }
+    try {
+        g_player = g_session->Read(saved != 0 ? saved : ids.front());
+    } catch (const std::exception& e) {
+        g_session.reset();
+        g_retry.Failed(now);                   // строка не читается: пауза растёт, чтобы не копировать таблицу каждые 10 с
+        static std::string last;               // под g_lock; одна и та же причина не пишется в журнал каждый раз
+        if (last != e.what()) { last = e.what(); Log("playstyles: автовключение: %s", e.what()); }
+        return;
+    }
+    g_havePlayer = true;
+    g_original = g_player.masks;
+    g_want = g_player.masks;
+    ResumeSavedHold();
 }
 
 bool BitRow(int group, int bit, int& normal, int& plus, int liveNormal, int livePlus)
@@ -191,6 +272,15 @@ void PlaystylesPage()
         ImGui::Text("Игрок %d · рейтинг %d", g_player.id, g_player.overall);
     }
     if (!g_havePlayer) {
+        if (settings::GetBool("playstyles.hold")) {
+            ImGui::TextDisabled(g_retry.GaveUp() ? "Автовключение остановлено до перезапуска игры. «Найти игрока» включит его снова."
+                                                 : "Автовключение: жду загрузки карьеры игрока, затем сохранённые стили снова будут удерживаться.");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Не включать автоматически")) {
+                ForgetHold();
+                SetMessage("Автовключение удержания стилей отменено.", false);
+            }
+        }
         if (!g_message.empty()) ImGui::TextColored(g_messageError ? ImVec4(1.0f, 0.45f, 0.4f, 1.0f) : ImVec4(0.8f, 0.8f, 0.8f, 1.0f), "%s", g_message.c_str());
         return;
     }
@@ -227,9 +317,9 @@ void PlaystylesPage()
     }
 
     ImGui::BeginDisabled(g_backupRunning);
-    if (ImGui::Button("Применить")) RequestApply();
+    if (ImGui::Button("Применить")) { g_autoApply = false; RequestApply(); }
     ImGui::SameLine();
-    if (ImGui::Button("Вернуть исходные")) { StopHold("restore"); g_want = g_original; RequestApply(); }
+    if (ImGui::Button("Вернуть исходные")) { StopHold("restore"); ForgetHold(); g_want = g_original; RequestApply(); }
     ImGui::EndDisabled();
     ImGui::SameLine();
     bool hold = g_hold;
@@ -238,10 +328,19 @@ void PlaystylesPage()
             g_hold = true;
             g_lastHold = 0;
             AuditMasks("PLAYSTYLES_HOLD_ON", g_player.masks, g_want);
+            RememberHold();
             if (!g_backupDone) RequestApply();
         } else {
             StopHold("user");
+            ForgetHold();
+            // Применение, которое запланировало само автовключение (ждёт бэкапа), тоже отменяется.
+            if (g_autoApply && g_applyAfterBackup) { g_applyAfterBackup = false; SetMessage("Удержание выключено, стили не записаны.", false); }
+            g_autoApply = false;
         }
+    }
+    if (g_hold) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(запомнено: включится само при следующем запуске)");
     }
     if (!g_message.empty())
         ImGui::TextColored(g_messageError ? ImVec4(1.0f, 0.45f, 0.4f, 1.0f) : ImVec4(0.8f, 0.8f, 0.8f, 1.0f), "%s", g_message.c_str());
@@ -250,7 +349,9 @@ void PlaystylesPage()
 void PlaystylesTick()
 {
     std::unique_lock<std::mutex> guard(g_lock, std::try_to_lock);
-    if (!guard.owns_lock() || g_stopped || !g_havePlayer || !g_session) return;
+    if (!guard.owns_lock() || g_stopped) return;
+    if (!g_havePlayer && !g_backupRunning && settings::GetBool("playstyles.hold") && g_retry.Due(GetTickCount64())) AutoResume();
+    if (!g_havePlayer || !g_session) return;
     if (g_applyAfterBackup && g_backupDone) {
         g_applyAfterBackup = false;
         ApplyNow(g_want, "PLAYSTYLES_APPLY");
@@ -266,10 +367,14 @@ void PlaystylesTick()
             StopHold("player-lost");
             g_havePlayer = false;
             g_session.reset();
-            SetMessage(std::string("Игрок больше не найден: ") + e.what() + " Нажмите «Найти игрока».", true);
+            if (settings::GetBool("playstyles.hold"))
+                SetMessage(std::string("Игрок больше не найден: ") + e.what() + " Ищу заново, удержание включится само.", false);
+            else
+                SetMessage(std::string("Игрок больше не найден: ") + e.what() + " Нажмите «Найти игрока».", true);
             return;
         }
     }
+    if (g_hold) RememberHold();   // маски можно менять и при включённом удержании; файл пишется, только если они изменились
     if (g_hold && g_backupDone && g_player.masks != g_want) ApplyNow(g_want, "PLAYSTYLES_HOLD");
 }
 
@@ -286,6 +391,7 @@ void PlaystylesShutdown()
     std::lock_guard<std::mutex> guard(g_lock);
     g_session.reset();
     g_havePlayer = false;
+    g_retry.Reset();
 }
 
 void PlaystylesResume()

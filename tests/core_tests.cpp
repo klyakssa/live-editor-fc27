@@ -4,12 +4,14 @@
 #include "../src/core/memory.h"
 #include "../src/core/scanner.h"
 #include "../src/core/skillpoints.h"
+#include "../src/overlay/settings.h"
 
 #include <bcrypt.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <set>
 #include <string>
@@ -777,6 +779,50 @@ void TestCoachFavor()
     VirtualFree(page, 0, MEM_RELEASE);
 }
 
+// Настройки оверлея (overlay-settings.ini): запись, чтение, BOM, мусорные числа; повторы автовключения.
+void TestSettings()
+{
+    namespace fs = std::filesystem;
+    using namespace fc::overlay;
+    fs::path dir = fs::temp_directory_path() / ("fc27_settings_" + std::to_string(GetCurrentProcessId()));
+    fs::create_directories(dir);
+    // BOM, CRLF, комментарий, мусор и пустой ключ — файл как после ручной правки в Блокноте.
+    WriteBytes(dir / "overlay-settings.ini", "\xEF\xBB\xBFskillpoints.hold=1\r\n# comment\r\nbad line\r\n=x\r\nskillpoints.value=12x\r\ncoach.hold=1\r\n");
+    LogInit(dir.wstring(), L"core_tests.log");
+    Check("Settings: BOM line read", settings::GetBool("skillpoints.hold"));
+    Check("Settings: malformed number -> fallback", settings::GetInt("skillpoints.value", -7) == -7);
+    Check("Settings: missing key", settings::Get("nope", "def") == "def" && !settings::GetBool("nope"));
+    settings::SetInt("skillpoints.value", 9999);
+    settings::SetMany({{"playstyles.trait1", "7"}, {"playstyles.hold", "1"}});
+    settings::SetBool("coach.hold", false);
+    std::ifstream in(dir / "overlay-settings.ini", std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    Check("Settings: file keeps other keys", text.find("skillpoints.hold=1\r\n") != std::string::npos &&
+                                                 text.find("skillpoints.value=9999\r\n") != std::string::npos &&
+                                                 text.find("playstyles.trait1=7\r\n") != std::string::npos &&
+                                                 text.find("coach.hold=0\r\n") != std::string::npos, text);
+    Check("Settings: no temp file left", !fs::exists(dir / "overlay-settings.ini.tmp"));
+    Check("Settings: values readable", settings::GetInt("skillpoints.value", 0) == 9999 && !settings::GetBool("coach.hold"));
+
+    settings::Retry r;
+    Check("Retry: due at start", r.Due(1000) && !r.GaveUp());
+    r.Failed(1000);
+    Check("Retry: 10 s after first failure", !r.Due(10999) && r.Due(11000));
+    r.Failed(11000);
+    Check("Retry: delay doubles", !r.Due(30999) && r.Due(31000));
+    for (int i = 0; i < 4; ++i) r.Failed(100000);
+    Check("Retry: gives up after 6 failures", r.GaveUp() && !r.Due(100000000));
+    r.Reset();
+    Check("Retry: reset clears give-up", r.Due(0) && !r.GaveUp());
+    r.Failed(0);
+    r.Succeeded();
+    Check("Retry: success clears failure count", !r.GaveUp());
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 void TestVersion()
 {
     std::string version = sp::GameVersion();
@@ -801,6 +847,7 @@ int main()
     TestScannerMasks();
     TestBackup();
     TestCoachFavor();
+    TestSettings();
     TestVersion();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail;

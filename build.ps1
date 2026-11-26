@@ -42,7 +42,7 @@ try {
                  'third_party\minhook\src\hde\hde64.c')
     $overlay = @(Get-ChildItem 'src\overlay\*.cpp' | Sort-Object Name | ForEach-Object { 'src\overlay\' + $_.Name })
     $launcher = @(Get-ChildItem 'src\launcher\*.cpp' | Sort-Object Name | ForEach-Object { 'src\launcher\' + $_.Name })
-    $coreTests = @('tests\core_tests.cpp')
+    $coreTests = @('tests\core_tests.cpp', 'src\overlay\settings.cpp')
     $dxHost = @('tests\dx12_host.cpp')
 
     # "a.cpp" "b.cpp"
