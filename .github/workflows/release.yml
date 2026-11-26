@@ -1,0 +1,63 @@
+name: Release
+
+# Релиз создаётся пушем тега вида v1.2.3: сборка, тесты ядра, архив и страница релиза на GitHub.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Build
+        shell: powershell
+        run: ./build.ps1 -Version $env:GITHUB_REF_NAME
+
+      - name: Core tests
+        shell: powershell
+        run: |
+          & .\dist\core_tests.exe
+          if ($LASTEXITCODE -ne 0) { throw "core_tests: $LASTEXITCODE failed" }
+
+      - name: Package
+        id: package
+        shell: powershell
+        run: |
+          $name = "FC27LiveEditor-$env:GITHUB_REF_NAME"
+          New-Item -ItemType Directory -Force "package\$name" | Out-Null
+          Copy-Item dist\FC27LiveEditor.exe, dist\fc27_overlay.dll, README.md "package\$name\"
+          Copy-Item config\FC27LiveEditor.ini "package\$name\FC27LiveEditor.ini"
+          Compress-Archive -Path "package\$name\*" -DestinationPath "package\$name.zip"
+          # ASCII без BOM: Out-File -Encoding utf8 в Windows PowerShell добавил бы BOM и сломал ключ.
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "zip=package/$name.zip" -Encoding Ascii
+
+      - name: Release notes
+        shell: bash
+        run: |
+          previous=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          range=${previous:+$previous..}$GITHUB_REF_NAME
+          {
+            echo "## Изменения"
+            git log --no-merges --pretty='- %s' "$range"
+            echo
+            echo "## Установка"
+            echo "Распакуйте архив, впишите путь к FC27.exe в FC27LiveEditor.ini и запустите FC27LiveEditor.exe. Подробности — в README.md."
+          } > notes.md
+          cat notes.md
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          name: FC 27 Live Editor ${{ github.ref_name }}
+          body_path: notes.md
+          files: ${{ steps.package.outputs.zip }}

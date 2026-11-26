@@ -1,6 +1,7 @@
 ﻿# Сборка FC 27 Live Editor: dist\FC27LiveEditor.exe, dist\fc27_overlay.dll, dist\core_tests.exe.
 # Нужны Visual Studio Build Tools (MSVC x64). Запуск: powershell -ExecutionPolicy Bypass -File build.ps1
-param([switch]$Debug)
+# -Version 1.2.3 (или v1.2.3, как в теге) попадает в ресурс версии FC27LiveEditor.exe.
+param([switch]$Debug, [string]$Version = '0.0.0')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 Push-Location $root
@@ -14,6 +15,13 @@ try {
     $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     if (-not $vs) { throw 'Не найден MSVC x64 (Microsoft.VisualStudio.Component.VC.Tools.x86.x64).' }
     $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+
+    $match = [regex]::Match($Version, '^v?(\d+)\.(\d+)\.(\d+)')
+    if (-not $match.Success) { throw "Версия должна быть вида 1.2.3 или v1.2.3, получено: $Version" }
+    $ver = @($match.Groups[1].Value, $match.Groups[2].Value, $match.Groups[3].Value)
+    New-Item -ItemType Directory -Force 'build\launcher' | Out-Null
+    $versionHeader = "#define VER_MAJOR $($ver[0])`r`n#define VER_MINOR $($ver[1])`r`n#define VER_PATCH $($ver[2])`r`n#define VER_STRING `"$($ver -join '.').0`"`r`n"
+    Set-Content -LiteralPath 'build\launcher\version.h' -Value $versionHeader -Encoding ASCII
 
     $opt = if ($Debug) { '/Od /Zi /MTd /D_DEBUG' } else { '/O2 /Zi /MT /DNDEBUG' }
     $common = "/nologo /c /utf-8 /std:c++20 /EHsc /permissive- /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX $opt"
@@ -68,7 +76,7 @@ cl $ours /Fobuild\core\ /Fdbuild\core\ $(Join-Sources $core) || exit /b 4
 cl $ours /Fobuild\overlay\ /Fdbuild\overlay\ $(Join-Sources $overlay) || exit /b 5
 link $link /DLL /OUT:dist\fc27_overlay.dll /PDB:dist\fc27_overlay.pdb $overlayObj $coreObj $thirdObj d3d12.lib dxgi.lib user32.lib gdi32.lib shell32.lib ole32.lib bcrypt.lib imm32.lib dwmapi.lib || exit /b 6
 cl $ours /Fobuild\launcher\ /Fdbuild\launcher\ $(Join-Sources $launcher) || exit /b 7
-rc /nologo /fo build\launcher\launcher.res src\launcher\launcher.rc || exit /b 8
+rc /nologo /i build\launcher /fo build\launcher\launcher.res src\launcher\launcher.rc || exit /b 8
 link $link /SUBSYSTEM:WINDOWS /OUT:dist\FC27LiveEditor.exe /PDB:dist\FC27LiveEditor.pdb $launcherObj build\launcher\launcher.res "build\core\log.obj" user32.lib shell32.lib advapi32.lib || exit /b 9
 cl $ours /Fobuild\tests\ /Fdbuild\tests\ $(Join-Sources $coreTests) || exit /b 10
 link $link /SUBSYSTEM:CONSOLE /OUT:dist\core_tests.exe /PDB:dist\core_tests.pdb $(Join-Objects 'build\tests' $coreTests) $coreObj user32.lib shell32.lib ole32.lib bcrypt.lib || exit /b 11
@@ -82,5 +90,7 @@ link $link /SUBSYSTEM:CONSOLE /OUT:dist\dx12_host.exe /PDB:dist\dx12_host.pdb $(
     # Через &, а не cmd /c "...": путь к репозиторию может содержать пробелы, & и скобки.
     & $bat
     if ($LASTEXITCODE -ne 0) { throw "Ошибка сборки (этап $LASTEXITCODE)." }
+    # Настройки лаунчера: путь к игре у каждого свой, поэтому в git лежит только шаблон, а свой ini в dist\ не перезаписывается.
+    if (-not (Test-Path 'dist\FC27LiveEditor.ini')) { Copy-Item 'config\FC27LiveEditor.ini' 'dist\FC27LiveEditor.ini' }
     Write-Host 'Готово: dist\FC27LiveEditor.exe, dist\fc27_overlay.dll, dist\core_tests.exe, dist\dx12_host.exe'
 } finally { Pop-Location }
