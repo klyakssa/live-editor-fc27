@@ -432,7 +432,8 @@ void TestScanner()
     delete onHeap;
     VirtualFree(b0, 0, MEM_RELEASE);
     VirtualFree(b2, 0, MEM_RELEASE);
-    VirtualFree(b3, 0, MEM_RELEASE);
+    // b3 не освобождается: его исключение зарегистрировано навсегда, и освобождённый адрес мог бы достаться
+    // следующему тесту (так было на CI: пятый блок TestScannerMasks попал в старое исключение).
     if (wc) VirtualFree(wc, 0, MEM_RELEASE);
     if (nc) VirtualFree(nc, 0, MEM_RELEASE);
 }
