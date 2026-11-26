@@ -1,0 +1,12 @@
+build/
+dist/*.exe
+dist/*.dll
+dist/*.pdb
+dist/*.log
+dist/*.lib
+dist/*.exp
+dist/Backups/
+dist/changes.log
+*.obj
+dist/imgui.ini
+dist/save-folder.txt
