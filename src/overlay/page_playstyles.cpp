@@ -19,19 +19,18 @@ namespace {
 constexpr int kMaxBits = 32;
 constexpr ULONGLONG kHoldPeriodMs = 3000;
 
-// Подписи битов. Подтверждённые в FC 27 — без вопроса; остальные — подсказки из перечисления
-// Live Editor для FC 24/25 (в FC 27 порядок частично другой: 21 — «Резвость», 25 — «Скороход»,
-// 28 — «Борьба», 29 — «Напор»; подтверждено в игре).
+// Подписи битов в FC 27 (русский интерфейс игры), подтверждены в игре. Порядок отличается от FC 24/25.
+// TRAIT2: биты 4 и 5 — вратарские «Широкий охват» и «Отражение»; остальные — подсказки из FC 24/25 с «?».
 const char* const kHint1[30] = {
-    "Прицельный удар (Finesse Shot)", "? Chip Shot", "? Power Shot", "Стандарты (Dead Ball)", "? Power Header",
-    "? Incisive Pass", "? Pinged Pass", "? Long Ball Pass", "? Tiki Taka", "? Whipped Pass",
-    "? Jockey", "? Block", "? Intercept", "? Anticipate", "? Slide Tackle",
-    "? Bruiser", "? Technical", "? Rapid", "? Flair", "? First Touch",
-    "? Trickster", "Резвость", "? Quick Step", "? Relentless", "? Trivela",
-    "Скороход", "? Long Throw", "? Aerial", "Борьба", "Напор"};
+    "Прицельный удар", "Парашют", "Пушечный удар", "Стандарты", "Точные удары головой",
+    "Акробатика", "Мощный удар низом", "Новаторство", "Разрезающий пас", "Выверенный пас",
+    "Длинный пас", "Тики-така", "Резаный пас", "Изобретательность", "Активная оборона",
+    "Блок", "Перехват", "Предчувствие", "Подкат", "Верховой бастион",
+    "Техничность", "Резвость", "Первое касание", "Трюкачество", "Неподступность",
+    "Скороход", "Упорство", "Дальний вброс", "Борьба", "Напор"};
 const char* const kHint2[17] = {
-    "? GK Cross Claimer", "? GK Rush Out", "? GK Far Reach", "? GK Quick Reflexes", "? скрытая: CPU Long Shot Taker",
-    "? скрытая: CPU Early Crosser", "? скрытая: Solid Player", "? скрытая: Team Player", "? скрытая: One Club Player",
+    "? GK Cross Claimer", "? GK Rush Out", "? GK Far Reach", "? GK Quick Reflexes", "Широкий охват",
+    "Отражение", "? скрытая: Solid Player", "? скрытая: Team Player", "? скрытая: One Club Player",
     "? скрытая: Injury Prone (вредная!)", "? скрытая: Leadership", "бит 11", "бит 12", "бит 13", "бит 14", "бит 15", "бит 16"};
 
 std::mutex g_lock;                          // render-поток и поток бэкапа
