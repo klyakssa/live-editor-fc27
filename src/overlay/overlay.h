@@ -39,7 +39,14 @@ void SkillPointsPage();       // содержимое вкладки «Очки 
 void SkillPointsTick();       // вызывается каждый кадр, даже когда меню скрыто (удержание значения)
 void SkillPointsShutdown();   // остановить фоновые задачи перед выгрузкой (после того как Present больше не рисует UI)
 void SkillPointsResume();     // снять флаг выгрузки перед повторной установкой хуков (после End и сигнала лаунчера)
-void SkillPointsProcessExit(); // DLL_PROCESS_DETACH при выходе процесса: под loader lock, только освободить std::thread без join
+void SkillPointsProcessExit();
+
+// --- page_playstyles.cpp ---
+void PlaystylesPage();        // вкладка «Стили игры»
+void PlaystylesTick();        // каждый кадр целевого swapchain: удержание стилей после матчей
+void PlaystylesShutdown();    // как SkillPointsShutdown
+void PlaystylesResume();      // как SkillPointsResume
+void PlaystylesProcessExit(); // как SkillPointsProcessExit // DLL_PROCESS_DETACH при выходе процесса: под loader lock, только освободить std::thread без join
 
 // --- добавлено оболочкой оверлея ---
 // dllmain.cpp: запрос выгрузки (End). Ставит g_unloading и будит поток InitThread.

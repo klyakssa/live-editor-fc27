@@ -133,12 +133,14 @@ DWORD WINAPI InitThread(LPVOID)
         g_unloading = false;
         ResetEvent(g_unloadEvent.load());
         SkillPointsResume();
+        PlaystylesResume();
         if (Dx12HookInstall()) {
             WaitForSingleObject(g_unloadEvent.load(), INFINITE);
             Log("Выключение по запросу (End)");
             g_unloading = true;
             Dx12HookRemove();        // хуки сняты, потоки вышли из Present, ресурсы ImGui/D3D12 и WndProc освобождены
             SkillPointsShutdown();   // только теперь: ни один Present не внутри UiRender
+            PlaystylesShutdown();
         } else {
             Log("Хуки DX12 не установлены — оверлей выключен");
         }
@@ -172,6 +174,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
     } else if (reason == DLL_PROCESS_DETACH && reserved != nullptr) {
         // Выход процесса: остальные потоки уже убиты, держим loader lock — только отпустить std::thread.
         fc::overlay::SkillPointsProcessExit();
+        fc::overlay::PlaystylesProcessExit();
     }
     // Обычная выгрузка (reserved == nullptr) возможна только до установки хуков: тогда фоновых задач нет.
     return TRUE;

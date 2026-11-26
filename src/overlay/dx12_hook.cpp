@@ -685,7 +685,8 @@ void RenderLocked(IDXGISwapChain* swapchain, bool& detachInput, HWND& attachInpu
 {
     if (g_unloading) return;
     if (!SelectTarget(swapchain, detachInput)) return;   // другие swapchain не трогаем
-    SkillPointsTick();   // один раз за кадр целевого swapchain, даже если меню скрыто или отрисовка отключена
+    SkillPointsTick();
+    PlaystylesTick();   // один раз за кадр целевого swapchain, даже если меню скрыто или отрисовка отключена
     if (g_disabled) return;
 
     AdoptResize1Queue(swapchain);

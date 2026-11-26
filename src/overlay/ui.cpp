@@ -127,6 +127,10 @@ void UiRender()
                     SkillPointsPage();
                     ImGui::EndTabItem();
                 }
+                if (ImGui::BeginTabItem("Стили игры")) {
+                    PlaystylesPage();
+                    ImGui::EndTabItem();
+                }
                 ImGui::EndTabBar();
             }
         }
