@@ -29,7 +29,8 @@ constexpr ULONGLONG kHoldPeriodMs = 3000;
 constexpr ULONGLONG kAutoWaitMs = 10000;   // автовключение: проверка «карьера загружена» раз в 10 с
 
 // Подписи битов в FC 27 (русский интерфейс игры), подтверждены в игре.
-// TRAIT2: биты 4 и 5 — вратарские «Широкий охват» и «Отражение»; остальные — неподтверждённые подсказки с «?».
+// TRAIT2: биты 4 и 5 («Широкий охват», «Отражение») подтверждены в игре; остальные — по таблице черт в FC27.exe
+// (147B753D8: черта 30+n = бит n TRAIT2), русские названия — пояснения.
 const char* const kHint1[30] = {
     "Прицельный удар", "Парашют", "Пушечный удар", "Стандарты", "Точные удары головой",
     "Акробатика", "Мощный удар низом", "Новаторство", "Разрезающий пас", "Выверенный пас",
@@ -38,9 +39,10 @@ const char* const kHint1[30] = {
     "Техничность", "Резвость", "Первое касание", "Трюкачество", "Неподступность",
     "Скороход", "Упорство", "Дальний вброс", "Борьба", "Напор"};
 const char* const kHint2[17] = {
-    "? GK Cross Claimer", "? GK Rush Out", "? GK Far Reach", "? GK Quick Reflexes", "Широкий охват",
-    "Отражение", "? скрытая: Solid Player", "? скрытая: Team Player", "? скрытая: One Club Player",
-    "? скрытая: Injury Prone (вредная!)", "? скрытая: Leadership", "бит 11", "бит 12", "бит 13", "бит 14", "бит 15", "бит 16"};
+    "вратарь: дальний ввод рукой", "вратарь: сейвы ногами", "вратарь: выходы на навесы", "вратарь: выходы из ворот",
+    "Широкий охват", "Отражение", "ИИ: удары издали", "ИИ: ранние навесы", "скрытая: надёжный игрок",
+    "скрытая: командный игрок", "скрытая: игрок одного клуба", "скрытая: склонность к травмам (вредная!)",
+    "скрытая: лидер", "скрытая: суперзамена", "бит 14", "бит 15", "бит 16"};
 
 std::mutex g_lock;                          // render-поток и поток бэкапа
 std::unique_ptr<ps::Session> g_session;
@@ -83,6 +85,8 @@ void LoadNames()
         if (group < 1 || group > 2 || bit < 0 || bit >= kMaxBits) continue;
         std::string name = line.substr(static_cast<size_t>(used));
         if (!name.empty() && name.back() == '\r') name.pop_back();
+        // Подписи TRAIT2 из прежних версий (со сдвигом битов, с «?») не перекрывают исправленные.
+        if (group == 2 && (name.rfind("? ", 0) == 0 || name == "бит 11" || name == "бит 12" || name == "бит 13")) continue;
         snprintf(g_names[group - 1][bit], sizeof(g_names[0][0]), "%s", name.c_str());
     }
 }
@@ -100,8 +104,10 @@ void AuditMasks(const char* event, const ps::Masks& before, const ps::Masks& aft
           " MASKS=" + before.Text() + ">" + after.Text() + extra);
 }
 
-void ApplyNow(const ps::Masks& want, const char* event)
+void ApplyNow(const ps::Masks& wanted, const char* event)
 {
+    ps::Masks want = wanted;
+    EnforceInjuryTraits(want);   // при включённой защите от травм вредная черта не возвращается
     ps::Masks before = g_player.masks;
     std::string extra = g_backupFolder.empty() ? std::string() : " BACKUP=" + Narrow(backup::FolderName(g_backupFolder));
     std::string error = g_session->Apply(g_player, want);
@@ -374,6 +380,7 @@ void PlaystylesTick()
             return;
         }
     }
+    EnforceInjuryTraits(g_want);
     if (g_hold) RememberHold();   // маски можно менять и при включённом удержании; файл пишется, только если они изменились
     if (g_hold && g_backupDone && g_player.masks != g_want) ApplyNow(g_want, "PLAYSTYLES_HOLD");
 }

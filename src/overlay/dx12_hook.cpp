@@ -698,6 +698,8 @@ void RenderLocked(IDXGISwapChain* swapchain, bool& detachInput, HWND& attachInpu
     if (!SelectTarget(swapchain, detachInput)) return;   // другие swapchain не трогаем
     SkillPointsTick();
     CoachTick();
+    MatchTick();
+    InjuryTick();
     PlaystylesTick();   // один раз за кадр целевого swapchain, даже если меню скрыто или отрисовка отключена
     if (g_disabled) return;
 

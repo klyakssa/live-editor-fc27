@@ -208,6 +208,18 @@ void UiRender()
                     CoachPage();
                     ImGui::EndTabItem();
                 }
+                if (ImGui::BeginTabItem("Матч")) {
+                    MatchPage();
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Травмы")) {
+                    InjuryPage();
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Усиление")) {
+                    BoostPage();
+                    ImGui::EndTabItem();
+                }
                 ImGui::EndTabBar();
             }
         }

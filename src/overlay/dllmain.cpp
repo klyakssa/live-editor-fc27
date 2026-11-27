@@ -136,6 +136,8 @@ DWORD WINAPI InitThread(LPVOID)
         SkillPointsResume();
         PlaystylesResume();
         CoachResume();
+        MatchResume();
+        InjuryResume();
         if (Dx12HookInstall()) {
             InputBlockEnable();
             // Пока оверлей включён, раз в kInputRescanMs подхватываются модули ввода, которые игра загрузила позже
@@ -148,6 +150,8 @@ DWORD WINAPI InitThread(LPVOID)
             SkillPointsShutdown();   // только теперь: ни один Present не внутри UiRender
             PlaystylesShutdown();
             CoachShutdown();
+            MatchShutdown();
+            InjuryShutdown();
         } else {
             Log("Хуки DX12 не установлены — оверлей выключен");
         }
@@ -183,6 +187,8 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
         fc::overlay::SkillPointsProcessExit();
         fc::overlay::PlaystylesProcessExit();
         fc::overlay::CoachProcessExit();
+        fc::overlay::MatchProcessExit();
+        fc::overlay::InjuryProcessExit();
     }
     // Обычная выгрузка (reserved == nullptr) возможна только до установки хуков: тогда фоновых задач нет.
     return TRUE;

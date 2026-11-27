@@ -5,6 +5,8 @@
 #include <atomic>
 #include <mutex>
 
+namespace fc::ps { struct Masks; }
+
 namespace fc::overlay {
 
 extern HMODULE g_module;                 // HMODULE самой DLL
@@ -57,6 +59,26 @@ void CoachTick();             // каждый кадр целевого swapchai
 void CoachShutdown();         // как SkillPointsShutdown
 void CoachResume();           // как SkillPointsResume
 void CoachProcessExit();      // как SkillPointsProcessExit
+
+// --- page_match.cpp ---
+void MatchPage();             // вкладка «Матч»: оценка за матч
+void MatchTick();             // каждый кадр целевого swapchain: удержание 10.0 в текущем матче
+void MatchShutdown();         // как SkillPointsShutdown
+void MatchResume();           // как SkillPointsResume
+void MatchProcessExit();      // как SkillPointsProcessExit
+// Держится ли сейчас защита от травм в данных матча (слой «в матче» вкладки «Травмы»); reason — почему нет.
+bool MatchInjuryGuard(std::string& reason);
+void BoostPage();             // вкладка «Усиление» (скорость и мощный удар вашего игрока; состояние — из page_match)
+
+// --- page_injury.cpp ---
+void InjuryPage();            // вкладка «Травмы»
+void InjuryTick();            // каждый кадр целевого swapchain: снятие травм в карьере
+void InjuryShutdown();        // как SkillPointsShutdown
+void InjuryResume();          // как SkillPointsResume
+void InjuryProcessExit();     // как SkillPointsProcessExit
+// Если защита от травм включена: снять «склонность к травмам» (TRAIT2/IconTrait2 бит 11) и поставить
+// «надёжного игрока» (TRAIT2 бит 8). Вызывается и удержанием стилей, чтобы оно не возвращало вредную черту.
+void EnforceInjuryTraits(ps::Masks& masks);
 
 // --- добавлено оболочкой оверлея ---
 // dllmain.cpp: запрос выгрузки (End). Ставит g_unloading и будит поток InitThread.
